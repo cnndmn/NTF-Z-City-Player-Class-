@@ -1,0 +1,15 @@
+# 统一换行与文本处理
+# Lua 保持仓库现有的 CRLF，不做换行归一化；文档 / JSON 用 LF
+* text=auto eol=lf
+
+*.lua  -text whitespace=cr-at-eol
+*.md   text eol=lf
+*.json text eol=lf
+*.txt  text eol=lf
+
+# 二进制
+*.wav  binary
+*.mp3  binary
+*.gma  binary
+*.png  binary
+*.jpg  binary

@@ -1,0 +1,13 @@
+{
+	"title": "E11 NTF · 九尾狐 (MTF-E11)",
+	"type": "gamemode",
+	"tags": ["fun", "roleplay"],
+	"ignore": [
+		"*.md",
+		"LICENSE",
+		".gitignore",
+		".gitattributes",
+		".git/**",
+		".github/**"
+	]
+}
