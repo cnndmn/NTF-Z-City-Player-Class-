@@ -1,85 +1,124 @@
-# E11 NTF · 九尾狐（MTF-E11）
+# MTF NU-7 · Hammer Down（铁锤落下）
 
-> Z-City 职业扩展插件（非独立插件）· Garry's Mod
+一个 [Z-City](https://steamcommunity.com/sharedfiles/filedetails/?id=3657285193) 的阵营扩展：加入 **MTF Nu-7** 的三个兵种，带分层防弹护甲、夜视仪、专属语音与体质系统。
 
-把机动作战特遣队 **E11「九尾狐」** 搬进 Z-City：自带新版夜视仪、防毒面具与耳机，
-在毒气、疼痛与高强度交火中保持战斗力。
+> 本仓库**不含任何模型 / 材质 / 音效资源**。模型来自外部创意工坊，仅以路径引用。
+
+---
 
 ## 特性
 
-| 类别 | 内容 |
+### 兵种（各自一个独立文件，互不影响）
+
+| 注册键 | 显示名 | 模型 | 主 / 副武器 | 躯干 / 头部护甲 | 钝伤 / 冲击保留 |
+|---|---|---|---|---|---|
+| `MTFNU7Soldier` | MTF NU7 HD Soldier | Nu-7 Autorifleman | M4A1 / Glock 26 | 13.9 / 11 | 0.70 / 0.70 |
+| `MTFNU7MachineGunner` | MTF NU7 HD Machine Gunner | Nu-7 Exo | M249 / Glock 26 | 14.4 / 13.6 | 0.60 / 0.60 |
+| `MTFNU7Commander` | MTF NU7 HD Commander | Nu-7 Officer | Desert Eagle / — | 13.9 / **无甲** | 0.70 / 0.70 |
+
+### 系统
+
+- **分层防弹**：按骨骼分区挂甲板（头 / 颈 / 胸 / 腹 / 骨盆 / 大臂），每块独立防护值；被挡下的子弹先转为钝器伤害再削减，不产生枪伤 / 流血贴图
+- **尸体护甲**：布娃娃按自身 `armors` 启用护甲盒，修复本体死亡后 `armors` 被清空导致“未击穿也有伤口”的问题
+- **钝伤吸收**：伤害链最前置结算（`PreHomigradDamage`），只在该发子弹命中实际甲板范围时生效；腿 / 手 / 前臂 / 无头甲职业的头部不吃减伤
+- **冲击力削减**：未击穿时按兵种 `impact` 值削减 `DamageForce`（与钝伤同值）
+- **夜视仪**：Z-City 新装备系统 EYES 槽 + 轮盘开关 + 出生自动关闭 + 爆头移除（随头部消失）
+- **语音**：自定义轮盘保留 10 条 Nu-7 语音；ZC 原版自动短语对兵种禁用，`pain > 60` 时落锤痛苦声会随轮盘项手动触发，也会通过 `Org Think` 自动喊出（12–20 秒冷却，不进轮盘库）
+- **内心独白**：落锤兵种不显示 ZC 原生文字独白 / 状态碎碎念（`HG_CanThoughts` 返回 `false`，同本体 Combine / Gordon）
+- **通信音效**：开麦开始 / 闭麦结束 / 打字发送播放 Nu-7 通信音（照联合军逻辑）
+- **体质**：移速 / 出血 / 腿力 / 耐力 / 抗疼 / 后座 / 近战攻速 / 跳跃力，全部按兵种配置
+- **面槽限制**：face 槽只允许防毒面具 `mask2`；指挥官额外白名单 `mask1` / `ent_new_armor_mask1`（Balistic Mask），其它面槽装备穿戴即拒绝
+- **皮肤校验**：当前模型不是本包引用的 Nu-7 模型时整套机制不运行（清体质 / 卸护甲 / 卸夜视仪），换回模型自动恢复，控制台英文提示
+
+---
+
+## 依赖
+
+### 必需
+
+| 内容 | 工坊 |
 |---|---|
-| 外观 | 九尾狐制式模型（外部工坊引用）；Z-City 内显示名前缀 `{MTF E11 NTF} ` + 深棕色 `#654321` |
-| 外观校验 | 外观必须是本包引用的九尾狐模型；换成其它皮肤后整套职业被动停用（控制台打印英文提示），换回即自动恢复 |
-| 体质 | 后座 ×0.74 · 近战 ×1.35 · 流血 ×0.88 · 腿力 ×1.25 · 耐力回复 ×1.07 · 移速 ×1.11 |
-| 抗疼 | 每次受伤新增痛觉 ×0.85（覆盖枪击/爆炸、近战、摔伤三条路径；只削新增量、不叠加） |
-| 护甲 | 分层防弹：头 10.4 / 颈·躯干·上臂 13；钝伤吸收 28% 仅命中甲板时生效，未击穿不留枪伤、冲击力保留 72%；爆头掉甲 + 掉夜视仪 |
-| 装备 | 新版夜视仪（EYES 槽，秒开；可自行脱换，重生自动补发）、防毒面具 `mask2`（face 槽仅允许 mask2）、耳机 `headphones1` |
-| 语音 | 13 句战术语音轮盘；疼痛 ≥60 自动喊痛，痛呼（主动 / 自动 / 烧伤）用专属痛苦音，不进轮盘表 |
-| 事件音 | 打字 / 闭麦播放 `chat_send.mp3`，开麦播放 `voice_start.mp3` |
-| 性能 | 突甲特效节流、`EffectData` 复用、骨骼索引按模型缓存；高频射击不拖慢判定 |
-| 兼容 | 不修改 Z-City 本体与任何第三方插件文件，只调用其公开 API；所有状态只写角色自己的表 |
+| Z-City 本体 | [`3657285193`](https://steamcommunity.com/sharedfiles/filedetails/?id=3657285193) |
+| Z-City Content | [`3657294321`](https://steamcommunity.com/sharedfiles/filedetails/?id=3657294321) |
+| Nu-7 模型包（Autorifleman / Exo / Officer） | [`3671539653`](https://steamcommunity.com/sharedfiles/filedetails/?id=3671539653) |
 
-## 前置依赖
-
-| 依赖 | Workshop ID | 说明 |
-|---|---|---|
-| Z-City 本体 | `3657285193` | 必需 |
-| Z-City Content | `3657294321` | 必需 |
-| 九尾狐模型包 | `2900942625` | 必需（模型/材质不在本仓库） |
-
-> 启动时若缺少前置，控制台会打印 `[E11NTF] 未加载：缺少前置…`，不影响本体运行。
+---
 
 ## 安装
 
-**方式一：文件夹**
-1. 把仓库放进 `garrysmod/addons/E11_NTF/`（保持 `lua/`、`sound/` 结构）；
-2. 订阅并挂载上表前置；
-3. 重启服务器 / 重开游戏。
+1. 订阅上表全部内容
+2. 把本仓库放入 `garrysmod/addons/` 下的任意目录（或打包为 `.gma` 挂载）
+3. 服务器与客户端都需要挂载 Z-City 本体与 Content
 
-**方式二：创意工坊**
-订阅后由服务器端 `resource.AddWorkshop` 自动下发模型包，进服即可使用。
+启动时控制台会打印各兵种护甲加载情况：
 
-## 配置
+```
+[MTFHD] 护甲已加载 MTFNU7Soldier：头部 11 / 其余 13.9，钝伤吸收 30%
+[MTFHD] 护甲已加载 MTFNU7MachineGunner：头部 13.6 / 其余 14.4，钝伤吸收 40%
+[MTFHD] 护甲已加载 MTFNU7Commander：头部 0 / 其余 13.9，钝伤吸收 30%
+```
 
-改 `lua/e11ntf/sh_mtfe11.lua` 顶部的 `MTFE11.CFG`：
+---
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `RECOILMUL` | 0.74 | 后座 / 散布 / 换弹速度倍率 |
-| `MELEESPEED` | 1.35 | 近战伤害倍率（`ply.MeleeDamageMul`） |
-| `BLEEDINGMUL` | 0.88 | 流血速率 |
-| `LEGSTRENGTH` | 1.25 | 踢腿伤害（`org.legstrength`） |
-| `PAINMUL` | 0.85 | 新增痛觉倍率 |
-| `ARMOR_BLUNT_KEEP` | 0.72 | 护甲钝伤保留（0.72 = 吸收 28%）；未击穿时冲击力同值 |
-| `STAMINA_REGEN` | 1.07 | 耐力回复倍率（独立字段，只影响体力回复） |
-| `SPEED_MUL` | 1.11 | 移速倍率 |
+## 使用
 
-护甲防弹指数在 `lua/e11ntf/sh_mtfe11_armor.lua` 顶部：
-`HEAD_RATING = 10.4` / `ARMOR_RATING = 13`（颈、躯干、左右上臂、骨盆统一）。
-
-## 指令
-
-| 指令 | 说明 |
+| 指令 | 作用 |
 |---|---|
-| `mtfe11_class [玩家名]` | 切换 / 指定九尾狐职业（调试用） |
+| `mtfhd_class [玩家名/SteamID] [兵种键]` | 切换兵种（不填玩家 = 自己；填错兵种键会列出可用项） |
+| `mtfhd_armor_debug 1` | 打印每次命中命中了哪块甲板、防护值与是否击穿 |
+| `mtfhd_recoil` | 客户端打印本地 organism 的后座倍率 |
+
+轮盘：
+
+- `Night Vision: ON/OFF` —— 夜视仪开关（只在本兵种装备了 EYES 夜视仪时出现）
+- `MTF Voice` —— 左键随机语音，右键展开具名列表
+
+---
 
 ## 目录结构
 
 ```
-lua/autorun/sh_e11ntf_loader.lua    挂载入口（前置检测 + 原子加载）
-lua/autorun/mwiireyesdeadnight.lua  模型登记（player_manager）
-lua/e11ntf/sh_mtfe11.lua            职业主文件（体质 / 伤害 / 装备 / 语音开关）
-lua/e11ntf/sh_mtfe11_armor.lua      护甲系统（分层防弹 / 碎裂 / 尸体）
-lua/e11ntf/sh_mtfe11_voice.lua      语音轮盘
-sound/ntf_vo/                       语音文件（第三方音频，不入库）
+lua/
+├─ autorun/sh_mtfhd_loader.lua     挂载入口（自动收集 soldiers/*.lua）
+└─ mtfhd/
+    ├─ sh_mtfhd.lua                通用机制：注册职业 / 外观 / 体质 / 钩子 / 指令
+    ├─ sh_mtfhd_armor.lua          护甲机制：注册护甲件 / 甲板 / 命中结算
+    ├─ sh_mtfhd_gear.lua           夜视仪
+    ├─ sh_mtfhd_voice.lua          语音轮盘
+    └─ soldiers/                   ★ 兵种数据（每个兵种一个文件）
+        ├─ sh_mtfhd_class_soldier.lua
+        ├─ sh_mtfhd_class_machinegunner.lua
+        └─ sh_mtfhd_class_commander.lua
 ```
 
-## 版权与许可
+---
 
-- **代码**：AGPL-3.0，见 [LICENSE](LICENSE)。
-- **模型 / 材质**：不在本仓库；版权归原作者（Workshop `2900942625`），本项目仅外部引用。
-- **语音**：`sound/ntf_vo/` 为第三方音频素材，不入库，随工坊包分发。
-- 本项目是 Z-City 的社区扩展，与 Z-City、Garry's Mod、Valve 无隶属关系。
+## 加新兵种
 
-第三方组件与致谢见 [THIRD_PARTY.md](THIRD_PARTY.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+复制 `lua/mtfhd/soldiers/sh_mtfhd_class_soldier.lua`，改文件名后修改：
+
+1. `MTFHD.SOLDIERS["你自己的键名"]`：显示名 / 模型 / bodygroup / 武器 / 体质 / 护甲件 ID
+2. `MTFHD.ARMOR_DEFS["你自己的键名"]`：防护值 / 钝伤吸收 / 甲板布局
+
+加载器会自动收集 `soldiers/*.lua`，不需要改任何机制文件。
+
+护甲甲板结构：
+
+```lua
+{ 护甲ID, 强度, 骨骼内偏移, 骨骼内角度, 半尺寸, 调试色, true, 该板防护值, 去重标签 }
+```
+
+可选字段 `protectedMul`：未击穿时再保留的伤害比例（对齐本体新护甲 `ProtectionDamageMul`，建议 0.60）。
+可选字段 `penetratedMul`：击穿时再保留的伤害比例（对齐本体新护甲 `PenetratedDamageMul`，建议 0.80）。
+可选字段 `blockedKeep`：未击穿时再保留的伤害比例（不写 = 只吃钝伤吸收）。
+可选字段 `impact`：未击穿时冲击力保留倍率（不写回退 `blunt`，再没有则 0.4；通常与 `blunt` 同值）。
+
+---
+
+## 许可
+
+本项目以 **GNU Affero General Public License v3.0** 发布，见 [LICENSE](LICENSE)。
+
+本仓库为原创代码；引用的第三方内容（Z-City、模型包等）不随仓库分发，见 [NOTICE.md](NOTICE.md)。
+
+第三方内容（Z-City、模型包等）**不随本仓库分发**，版权归各自作者所有。

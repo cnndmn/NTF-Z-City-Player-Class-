@@ -1,13 +1,17 @@
 {
-	"title": "E11 NTF · 九尾狐 (MTF-E11)",
-	"type": "gamemode",
-	"tags": ["fun", "roleplay"],
+	"title": "MTF Nu-7 Hammer Down",
+	"type": "servercontent",
+	"tags": [
+		"fun",
+		"roleplay"
+	],
 	"ignore": [
-		"*.md",
+		"README.md",
+		"CHANGELOG.md",
+		"NOTICE.md",
 		"LICENSE",
 		".gitignore",
-		".gitattributes",
-		".git/**",
 		".github/**"
-	]
+	],
+	"description": "Z-City 阵营扩展：MTF Nu-7 三个兵种（Soldier / Machine Gunner / Commander），分层防弹护甲、夜视仪、语音与体质系统。不包含任何模型资源（需订阅外部模型包）。"
 }

@@ -1,15 +1,17 @@
-# 统一换行与文本处理
-# Lua 保持仓库现有的 CRLF，不做换行归一化；文档 / JSON 用 LF
+# 统一换行符（仓库内 LF，检出时按平台）
 * text=auto eol=lf
 
-*.lua  -text whitespace=cr-at-eol
-*.md   text eol=lf
-*.json text eol=lf
-*.txt  text eol=lf
+# 二进制资源
+*.wav binary
+*.vtf binary
+*.vtx binary
+*.vvd binary
+*.mdl binary
+*.phy binary
+*.png binary
+*.jpg binary
+*.gma binary
 
-# 二进制
-*.wav  binary
-*.mp3  binary
-*.gma  binary
-*.png  binary
-*.jpg  binary
+# 许可证与文档不做语言统计
+LICENSE linguist-documentation
+*.md linguist-documentation

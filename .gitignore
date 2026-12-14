@@ -1,20 +1,21 @@
-# 第三方音频（来源/授权不明确，不入库；仅随工坊包分发）
-/sound/
-
-# 打包产物
+# GMod / gmpublisher 输出物
 *.gma
-*.gmad
 *.bin
-
-# 运行期数据 / 日志
-/data/
-/logs/
-*.log
-*.cache
+*.gma.bin
+build/
+dist/
+out/
+release/
+*.zip
+*.rar
+*.7z
 
 # 编辑器 / 系统
 .vscode/
 .idea/
+*.psd
+*.blend
+*.blend1
 Thumbs.db
-.DS_Store
 desktop.ini
+.DS_Store
