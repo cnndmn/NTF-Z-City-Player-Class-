@@ -658,7 +658,7 @@ if SERVER then
 
 		-- ★ 护甲钝伤吸收 28%，只作用于命中点落在甲板内的子弹（腿/手/前臂/板外不吃）
 		--   例：穿透指数 15、伤害 100 的子弹（躯干防护 13 时会被击穿；
-		--       头部 9.5 / 颈·躯干·上臂 13 同理按各自防护值判定）
+		--       头部 10.4 / 颈·躯干·上臂 13 同理按各自防护值判定）
 		--   100 → 护甲扣 28 → 72（身体端不再额外乘任何系数）
 		if dmgInfo:IsDamageType(DMG_BULLET + DMG_BUCKSHOT)
 			and HitProtectedBone(mtfPly or ply, dmgInfo) then
