@@ -1,95 +1,116 @@
 --[[=====================================================================
-	九尾狐（MTF-E11）· 职业主文件
-	外观 / 体质 / 伤害与移速 / 脚步音 / 武器发放 / 护甲穿戴 / 夜视仪+耳机。
-	护甲系统在 sh_mtfe11_armor.lua，语音在 sh_mtfe11_voice.lua（gear 已并入本文件）
+	MTF E11 "Nine-Tailed Fox" - class main file
+	Appearance / body stats / damage & movement speed / footsteps / loadout /
+	armor equipping / NVG + headset.
+	The armor system lives in sh_mtfe11_armor.lua; voice lives in
+	sh_mtfe11_voice.lua (the old gear file has been merged into this one).
 
-	★ 三个坑：体力是表(org.stamina)，消耗倍率在【玩家字段】StaminaExhaustMul；
-	  装备由 self:PlayerClassEvent("GiveEquipment", ...) 派发，别手动调；
-	  蹲下是 ply:Crouching()，没有 IsCrouching()。
+	NOTE - three traps:
+	  1) stamina is a TABLE (org.stamina); the drain multiplier is a PLAYER
+	     field (StaminaExhaustMul).
+	  2) equipment is dispatched by self:PlayerClassEvent("GiveEquipment", ...);
+	     never call it manually.
+	  3) crouching is ply:Crouching(); there is no ply:IsCrouching().
 =====================================================================]]
 
 MTFE11 = MTFE11 or {}
 
-MTFE11.CLASS_NAME = "MTFE11" -- 注册名，命令/判定都靠它
+MTFE11.CLASS_NAME = "MTFE11" -- registered class name; commands and checks use it
 
 MTFE11.CFG = {
-	-- 核心体质字段（直接覆写 organism 字段，幂等）
-	RECOILMUL      = 0.74, -- 后座倍率 0.74
-	MELEESPEED     = 1.35, -- 近战伤害乘区 → ply.MeleeDamageMul（本体默认 1；不是 org.meleespeed）
-	-- 血量完全交给本体：默认 5000 + 本体自然回血，不再覆写、不再每帧补段
-	BLEEDINGMUL    = 0.88, -- 流血速率乘区（本体默认 1）→ 比默认慢 12%
-	LEGSTRENGTH    = 1.25, -- 腿力（org.legstrength，本体默认 1）
+	-- Core body stats (written straight into organism fields; idempotent)
+	RECOILMUL      = 0.74, -- recoil multiplier 0.74
+	MELEESPEED     = 1.35, -- melee damage multiplier -> ply.MeleeDamageMul (base default 1; NOT org.meleespeed)
+	-- Health is fully owned by the base: default 5000 + natural regen, never overwritten
+	BLEEDINGMUL    = 0.88, -- bleeding rate multiplier (base default 1) -> 12% slower
+	LEGSTRENGTH    = 1.25, -- leg strength (org.legstrength, base default 1)
 
-	-- 痛苦入账倍率（恐惧不再改动：九尾狐走本体原版的 fear；受伤倍率本就是 1.0，已删）
-	PAINMUL        = 0.85, -- 抗疼：每次受伤「新增」的痛觉 ×0.85（削 org.painadd 的 delta）
+	-- Pain intake multiplier (fear is untouched: E11 uses the base fear logic; the
+	-- damage multiplier was already 1.0 and was removed)
+	PAINMUL        = 0.85, -- pain resistance: newly added pain per hit x0.85 (cuts the org.painadd delta)
 
-	-- 护甲钝伤吸收 28%（只作用于穿护甲 + 子弹/霰弹，PreHomigradDamage 前置结算）
-	--   同一数值也用于"未击穿时冲击力削减"（旧 IMPACT_KEEP 已并入，避免两处同值漂移）
+	-- Armor absorption: a bullet/buckshot that hits one of our plates has its
+	-- impact force x0.72; its final health damage x0.72 ONLY if the plate blocks
+	-- it. A penetrated bullet keeps full damage. Everything else (bleeding / pain
+	-- / shock / organ / headshot / wound) stays full.
 	ARMOR_BLUNT_KEEP = 0.72,
 
-	-- 防毒不做自定义 hook：直接装备 Z-City 原生 mask2（本体只认它，sv_input.lua:1240）
+	-- Gas protection is not a custom hook: we simply equip the native Z-City
+	-- mask2 (the base only accepts that one, sv_input.lua:1240).
 
-	-- 耐力上限交给本体（range=180、max 每帧重算），这里只写回复乘区
-	STAMINA_REGEN  = 1.07, -- 本体默认 1 → +7%（独立于移速，改这里只影响体力回复）
+	-- Stamina cap belongs to the base (range=180, max recomputed every frame);
+	-- we only write the regen multiplier.
+	STAMINA_REGEN  = 1.07, -- base default 1 -> +7% (independent of speed; only affects stamina regen)
 
-	-- 移速 +11%
+	-- Movement speed +11%
 	SPEED_MUL      = 1.11,
 }
 
 --=====================================================================
--- 模型只写外部引用（Workshop 2900942625），本包不含模型/材质（版权）
---   登记见 lua/autorun/mwiireyesdeadnight.lua；骨骼仍是 ValveBiped.Bip01_*
+-- Model: external reference only (Workshop 2900942625); no model/materials are
+-- bundled (copyright). Registration is in lua/autorun/mwiireyesdeadnight.lua.
+-- Skeleton is still ValveBiped.Bip01_*.
 --=====================================================================
 local MODEL_PATH = "models/scp_cb_hd/humans/mtf/mtf_e11_pm.mdl"
 
 local CLASS_NAME = MTFE11.CLASS_NAME
 local CFG = MTFE11.CFG
 
--- 归属判定：PlayerClassName 或 mtfe11_class 任一命中都算九尾狐。
---   ★ 全文件（以及护甲文件）只此一处定义，避免 5 处手写判定漂移。
+-- Ownership check: either PlayerClassName or mtfe11_class counts as E11.
+--   NOTE: defined only here (and shared with the armor file) to avoid five
+--   hand-written copies drifting apart.
 local function IsMTF(ent)
 	return IsValid(ent) and (ent.PlayerClassName == CLASS_NAME or ent.mtfe11_class == CLASS_NAME)
 end
 E11NTF.IsMTF = IsMTF
 
 --=====================================================================
--- 外观校验：必须是本包引用的九尾狐模型
---   ★ 玩家用 Z-City 外观菜单换成别的皮肤 → 整个职业被动停摆
---     （体质 / 护甲减伤 / 疼痛削减 / 移速 / 脚步音 / 语音 / 夜视仪开关全部不生效）；
---     换回九尾狐外观后自动恢复，并在控制台打印英文提示。
+-- Appearance check: the player must use this addon's E11 model.
+--   NOTE: if the player changes their skin through the Z-City appearance menu,
+--   the whole class goes dormant (body stats / armor reduction / pain
+--   reduction / speed / footsteps / voice / NVG toggle all stop working).
+--   Switching back to the E11 appearance restores everything automatically and
+--   prints an English console notice.
 --=====================================================================
 local MODEL_LOWER = string.lower(MODEL_PATH)
 local function ModelOK(ent)
 	if not IsValid(ent) then return false end
 	local m = ent:GetModel()
-	if m == MODEL_PATH then return true end -- 常见路径：直接比较，零分配
+	if m == MODEL_PATH then return true end -- common path: direct compare, zero allocation
 	return isstring(m) and string.lower(m) == MODEL_LOWER
 end
 E11NTF.MODEL_PATH = MODEL_PATH
 E11NTF.ModelOK = ModelOK
 
 --=====================================================================
--- Z-City 显示名前缀 + 名字颜色（只作用于 Z-City 内，不改 GMod 原生名称）
---   本体 fake/cl_fake.lua:567-579 定义 GetPlayerName() = GetNWString("PlayerName","")；
---   zchat 用 GetNWString("PlayerName", ply:Nick())；SWAT / Metrocop / Combine 等职业
---   也都在自己的 CLASS.On 里用 SetNWString("PlayerName", ...) 设显示名。
---   ★ 前缀只写这条 NW 字符串；ply:Nick()（GMod 原生名 / 计分板 / Steam 名）不受影响。
---   ★ NWString 是纯文本，装不下颜色 → 颜色走本体统一的 PlayerColor（NWVector）：
---     cl_hud.lua:380 自己名字 / cl_chat.lua:21 聊天 / zchat/sh_chat.lua:260 控制台
---     Rebel / SWAT / Combine 等职业也都是在 CLASS.On 里 SetPlayerColor 上色。
---     它只给"标记了 bSetColor 的配件"染色（new_appearance/cl_init.lua:155），不染本体模型。
+-- Z-City display name prefix + name color (only inside Z-City; the native GMod
+-- name is untouched).
+--   The base fake/cl_fake.lua:567-579 defines GetPlayerName() =
+--   GetNWString("PlayerName",""); zchat uses GetNWString("PlayerName",
+--   ply:Nick()); SWAT / Metrocop / Combine classes also set their display name
+--   with SetNWString("PlayerName", ...) inside their CLASS.On.
+--   NOTE: the prefix is only this NW string; ply:Nick() (native GMod name /
+--   scoreboard / Steam name) is unaffected.
+--   NOTE: NWString is plain text and cannot carry color, so color goes through
+--   the base PlayerColor (NWVector): cl_hud.lua:380 local name / cl_chat.lua:21
+--   chat / zchat/sh_chat.lua:260 console. Rebel / SWAT / Combine classes also
+--   color themselves with SetPlayerColor inside CLASS.On.
+--   It only tints attachments marked bSetColor (new_appearance/cl_init.lua:155),
+--   not the player model itself.
 --=====================================================================
-local ZC_NAME_COLOR = Color(101, 67, 33) -- 深棕 #654321（嫌暗可换 139,69,19 鞍棕）
+local ZC_NAME_COLOR = Color(101, 67, 33) -- dark brown #654321 (use 139,69,19 saddle brown if too dark)
 
--- 首位是当前前缀，后面是旧版前缀（热重载后不会叠成两层）
+-- First entry is the current prefix, the rest are legacy prefixes (so a hot
+-- reload never stacks two prefixes).
 local ZC_NAME_PREFIXES = { "{MTF E11 NTF} ", "E11 Nine-tailed fox " }
 local ZC_NAME_PREFIX   = ZC_NAME_PREFIXES[1]
 
--- 取「加前缀前」的 Z-City 显示名；从未设过则回退到原生名（只读 Nick，不改它）
+-- Get the Z-City display name BEFORE the prefix; fall back to the native name
+-- if never set (Nick is only read, never modified).
 local function ZCBaseName(ply)
 	local base = ply:GetNWString("PlayerName", "")
 	if base == "" then return ply:Nick() end
-	-- 防止重复叠加（例如别的路径已经带过前缀）
+	-- Avoid double prefixes (e.g. if another path already added one)
 	for _, pre in ipairs(ZC_NAME_PREFIXES) do
 		if string.sub(base, 1, #pre) == pre then return string.sub(base, #pre + 1) end
 	end
@@ -97,7 +118,8 @@ local function ZCBaseName(ply)
 end
 
 local function ZCSetName(ply)
-	-- 只在首次进入时记录原名；重复 On（如重生）不会把带前缀的名字当成原名
+	-- Record the original name only on first entry; a repeated On (respawn) does
+	-- not treat the prefixed name as the original.
 	if ply.mtfe11_zc_base_name == nil then
 		ply.mtfe11_zc_base_name = ZCBaseName(ply)
 	end
@@ -106,21 +128,22 @@ end
 
 local function ZCRestoreName(ply)
 	if ply.mtfe11_zc_base_name == nil then return end
-	-- 还原到进入九尾狐之前的 Z-City 显示名 → 其它状态下名称保持不变
+	-- Restore the Z-City display name from before E11 -> other states keep their name
 	ply:SetNWString("PlayerName", ply.mtfe11_zc_base_name)
 	ply.mtfe11_zc_base_name = nil
 end
 
 local CLASS = player.RegClass(CLASS_NAME)
 
-CLASS.CanEmitRNDSound = false -- 不发随机闲聊音（避免混入普通人语音）
+CLASS.CanEmitRNDSound = false -- no random chatter (keeps E11 out of civilian voice lines)
 
 --=====================================================================
--- 外观
+-- Appearance
 --=====================================================================
 local function ApplyAppearance(self)
 	if not IsValid(self) then return end
-	-- 外部模型未挂载时给一条提示（util.IsValidModel 比 file.Exists 准：文件在 ≠ 能加载）
+	-- Warn when the external model is not mounted (util.IsValidModel is more
+	-- accurate than file.Exists: the file existing does not mean it can load).
 	if not util.IsValidModel(MODEL_PATH) then
 		print("[E11NTF] Model not mounted (external addon required): " .. MODEL_PATH)
 	end
@@ -128,29 +151,34 @@ local function ApplyAppearance(self)
 end
 
 --=====================================================================
--- 体质增益：直接覆写 organism 字段（幂等）
+-- Body stat buffs: write organism fields directly (idempotent)
 --=====================================================================
 local function ApplyBuffs(ply)
 	local org = ply.organism
 	if not org then return end
 
-	-- 耐力：只写回复乘区；range / max 是本体硬上限，不覆写
+	-- Stamina: only the regen multiplier; range / max are hard base caps we do
+	-- not overwrite.
 	if org.stamina then org.stamina["regen"] = CFG.STAMINA_REGEN end
 
-	-- 抗性 / 体质类字段（本体读取格式为 xxx or 1）
+	-- Resistance / body stat fields (the base reads them as "xxx or 1")
 	org.recoilmul      = CFG.RECOILMUL
 	org.bleedingmul    = CFG.BLEEDINGMUL
 	org.legstrength    = CFG.LEGSTRENGTH
 
-	-- 只写上面这几项；不覆写本体强势状态字段，也别补回"改一个布尔就能开"的开关。
-	-- 近战走玩家级 ply.MeleeDamageMul（org.meleespeed 是本体不消费的死字段）
+	-- Only the fields above; do not overwrite strong base state fields and do not
+	-- add back "flip one boolean" switches.
+	-- Melee uses the player-level ply.MeleeDamageMul (org.meleespeed is a dead
+	-- base field nothing consumes).
 	ply.MeleeDamageMul = CFG.MELEESPEED
 end
 
--- 体质补挂：organism 可能晚于本函数一帧才建好 → 重试 0.1s×10，不靠固定次数猜时序
---   （结构参考 NU7 sh_mtfhd.lua:430 与本体 Gordon 的 createhev 写法：能拿到就立刻写）
+-- Buff re-apply: organism may be created a frame after this runs -> retry
+-- 0.1s x 10 so we never gamble on fixed timing.
+--   (Pattern borrowed from NU7 sh_mtfhd.lua:430 and the base Gordon createhev:
+--   write immediately when available.)
 local function ApplyBuffsWhenReady(ply, tries)
-	if not IsMTF(ply) then return end -- 换职业/死亡后自动停止重试
+	if not IsMTF(ply) then return end -- stop retrying after a class change / death
 	if ply.organism then
 		ApplyBuffs(ply)
 		return
@@ -162,7 +190,7 @@ local function ApplyBuffsWhenReady(ply, tries)
 end
 
 --=====================================================================
--- 护甲穿戴（躯干 + 头部）
+-- Armor equipping (torso + head)
 --=====================================================================
 local function ApplyArmor(ply)
 	if not IsValid(ply) then return end
@@ -171,22 +199,23 @@ local function ApplyArmor(ply)
 
 	ply.armors["torso"] = "mtfe11_armor"
 	ply.armors["head"]  = "mtfe11_helmet"
-	ply.armors_health["mtfe11_armor"] = 1   -- 满耐久（耐久设为无限，见 sh_mtfe11_armor.lua）
+	ply.armors_health["mtfe11_armor"] = 1   -- full durability (durability is infinite, see sh_mtfe11_armor.lua)
 	ply.armors_health["mtfe11_helmet"] = 1
 
 	if ply.SyncArmor then ply:SyncArmor() end
 end
 
 --=====================================================================
--- face 槽限制（照 NU7 HD 的写法：CanEquipArmor 钩子 + 兜底清理）
---   九尾狐只能戴防毒面具 mask2；其它面罩 / 护目镜 / 面槽夜视仪
---   （如 T-7 热成像 thermalvision1）一律拒绝。
---   ★ 只判九尾狐：其它玩家的穿戴流程零影响。
+-- Face slot restriction (pattern from NU7 HD: CanEquipArmor hook + fallback cleanup)
+--   E11 may only wear the gas mask (mask2); every other mask / goggles / face
+--   NVG (e.g. T-7 thermal, thermalvision1) is rejected.
+--   NOTE: only E11 players are checked; other players' equipment flow is untouched.
 --=====================================================================
 local FACE_ARMOR = "mask2"
 
--- face 槽兜底：别的插件直接写 ply.armors（旧存档 / 掉落替换 / 换职业残留）
---   会绕过 hg.AddArmor → 这里把戴错的 face 件摘掉（只清表 + SyncArmor，不掉实体）
+-- Face slot fallback: other addons writing ply.armors directly (old saves, loot
+-- replacement, class leftovers) bypass hg.AddArmor -> strip the wrong face piece
+-- here (clear the table + SyncArmor only; do not drop the entity).
 local function EnforceFaceArmor(ply)
 	if not IsMTF(ply) or not ModelOK(ply) then return end
 	local armors = ply.armors
@@ -198,20 +227,23 @@ local function EnforceFaceArmor(ply)
 end
 
 --=====================================================================
--- 夜视仪 + 耳机
---   夜视仪 = ent_new_nvg_base（本体【新装备系统】EYES 槽）→ 不占 face 槽，
---            所以 face 槽可以留给防毒面具 mask2，两者不再二选一
---   耳机   = headphones1（本体 ears 槽经典护甲，MSA Sordin Supreme PRO-X/L；
---             对讲由 weapon_walkie_talkie 提供）
---   正常装备、正常显示、正常可脱下：不隐藏、不加任何拦截
---   开关：轮盘项只在新版夜视仪戴着时出现；点击直接切网络变量（跳过本体 0.6s 延迟）
---   发放入口：下面的 CLASS.GiveEquipment；重生补发在 "Player Spawn" 的 MTFE11_Rebuff
+-- NVG + headset
+--   NVG     = ent_new_nvg_base (base new-equipment system, EYES slot) -> it does
+--             not occupy the face slot, so the face slot stays available for the
+--             gas mask (mask2); no more either/or.
+--   Headset = headphones1 (base ears slot, a classic armor; MSA Sordin Supreme
+--             PRO-X/L; the radio is provided by weapon_walkie_talkie).
+--   Equipped / displayed / removable normally: not hidden, no interception.
+--   Toggle: the radial entry only appears while the new NVG is worn; a click
+--   flips the network var directly (skipping the base 0.6s delay).
+--   Grant entry: CLASS.GiveEquipment below; respawn re-grant in MTFE11_Rebuff
+--   on "Player Spawn".
 --=====================================================================
 local NVG_ENT   = "ent_new_nvg_base"
 local EYES_SLOT = ZC_ARMOR_SLOT_EYES or 6
 local HEADSET   = "headphones1"
 
--- 按 EYES 槽找夜视仪（双端可用）
+-- Find the NVG by EYES slot (works on both realms)
 local function FindNVG(ply)
 	if not ply.GetEquipmentBySlot then return nil end
 	local ent = ply:GetEquipmentBySlot(EYES_SLOT)
@@ -219,10 +251,11 @@ local function FindNVG(ply)
 	return nil
 end
 
--- 移除内置夜视仪：先从 NetVar 摘干净再删实体（否则轮盘遍历会拿到已删实体的索引而报错）
---   ★ 只删【我们自己发的】那台（EnsureGear 里打 mtfe11_builtin 标记）：
---     hg.ExplodeHead 是全局包装，会对任何爆头实体调用本函数，
---     不加标记会把别人（点商店 / 其它职业）的新版夜视仪一起删掉。
+-- Remove the built-in NVG: clean the NetVars first, then delete the entity
+-- (otherwise the radial loop would later index a removed entity and error).
+--   NOTE: only remove the one WE issued (tagged mtfe11_builtin in EnsureGear):
+--   hg.ExplodeHead is a global wrapper that calls this for any headshot entity,
+--   so without the tag it would delete other players' shop/class NVGs too.
 local function RemoveNVG(ent)
 	if not IsValid(ent) then return end
 	local nvg = FindNVG(ent)
@@ -239,11 +272,13 @@ local function RemoveNVG(ent)
 	nvg:Remove()
 end
 
-local EnsureGear -- 文件级 local：GiveEquipment 与重生钩子都要用
+local EnsureGear -- file-level local: needed by GiveEquipment and the respawn hook
 
 if SERVER then
-	-- face 槽限制：走本体 CanEquipArmor 钩子（hg.AddArmor:58 调它，返回 false 拒绝）
-	--   ★ 只判九尾狐，且 equipment 可能是 "ent_armor_mask2" 形式，先去前缀再判槽位
+	-- Face slot restriction via the base CanEquipArmor hook (hg.AddArmor:58
+	-- calls it and rejects on false).
+	--   NOTE: only E11 is checked, and equipment may arrive as "ent_armor_mask2",
+	--   so strip the prefix before resolving the slot.
 	hook.Add("CanEquipArmor", "MTFE11_ArmorRestrict", function(ply, equipment)
 		if not IsValid(ply) or ply.PlayerClassName ~= CLASS_NAME then return end
 		if not isstring(equipment) or not (hg and hg.GetArmorPlacement) then return end
@@ -251,7 +286,8 @@ if SERVER then
 		if hg.GetArmorPlacement(name) == "face" and name ~= FACE_ARMOR then return false end
 	end)
 
-	-- 耳机走本体 hg.AddArmor：经过 CanEquipArmorPiece / CanEquipArmor / whitelistClasses / SyncArmor
+	-- Headset goes through the base hg.AddArmor: runs CanEquipArmorPiece /
+	-- CanEquipArmor / whitelistClasses / SyncArmor.
 	local function EquipArmor(ply, id)
 		if not hg.AddArmor then return end
 		if hg.AddArmor(ply, id) then
@@ -264,7 +300,8 @@ if SERVER then
 		if not IsValid(ply) or not ply:IsPlayer() then return end
 		ply.armors = ply.armors or {}
 
-		-- 夜视仪：EYES 槽已被别的装备占用时先卸下，避免两件并存
+		-- NVG: if the EYES slot is occupied by something else, unwear it first so
+		-- two items never coexist.
 		if not IsValid(FindNVG(ply)) then
 			local occ = ply:GetEquipmentBySlot(EYES_SLOT)
 			if IsValid(occ) and occ.GetClass and occ:GetClass() ~= NVG_ENT and occ.Unwear then
@@ -272,36 +309,40 @@ if SERVER then
 			end
 			local nvg = ents.Create(NVG_ENT)
 			if IsValid(nvg) then
-				nvg:SetPos(ply:GetPos()) -- 先给坐标，避免 Spawn 时引擎报 Crazy origin
+				nvg:SetPos(ply:GetPos()) -- set a position first so Spawn does not log "Crazy origin"
 				nvg:Spawn()
-				nvg:Wear(ply) -- 正常穿戴：写 zc_equipment 数组与槽位映射
+				nvg:Wear(ply) -- normal wear: writes the zc_equipment array and slot mapping
 			end
 		end
 
-		-- 归属标记：只认我们自己发的这台（RemoveNVG 会据此判断，避免误删别人的夜视仪）
+		-- Ownership tag: only the one we issued (RemoveNVG relies on it so it can
+		-- never delete another player's NVG).
 		local worn = FindNVG(ply)
 		if IsValid(worn) then worn.mtfe11_builtin = true end
 
-		-- 防毒面具（face 槽）：先摘掉戴错的 face 件，再穿 mask2
-		--   （本体原生防毒判定只认 mask2，见 sv_input.lua:1240）
+		-- Gas mask (face slot): strip a wrong face piece first, then put on mask2
+		--   (the base gas check only accepts mask2, see sv_input.lua:1240).
 		EnforceFaceArmor(ply)
 		if ply.armors["face"] ~= FACE_ARMOR then EquipArmor(ply, FACE_ARMOR) end
 		if ply.armors["ears"] ~= HEADSET then EquipArmor(ply, HEADSET) end
 
 		if not ply.mtfe11_gear_reported then
 			ply.mtfe11_gear_reported = true
-			print(string.format("[E11NTF] 装备发放: nvg=%s face=%s ears=%s",
+			print(string.format("[E11NTF] gear issued: nvg=%s face=%s ears=%s",
 				IsValid(FindNVG(ply)) and "OK" or "MISSING",
 				tostring(ply.armors["face"]), tostring(ply.armors["ears"])))
 		end
 	end
 
-	-- face 槽只允许 mask2（CanEquipArmor 钩子 + EnforceFaceArmor，见上）。
-	-- ★ 内置夜视仪【不锁】：脱戴、交换、丢弃全走本体 ENT:CanWear / Use / Unwear
-	--   （本体在槽位冲突时会自动脱下旧件再穿新件）；重生时 EnsureGear 会补回来。
-	--   参考落锤 sh_mtfhd_gear.lua:9 —— 不包装装备原型，少一处全局侵入。
+	-- The face slot only allows mask2 (CanEquipArmor hook + EnforceFaceArmor, above).
+	-- NOTE: the built-in NVG is NOT locked: wearing/removing/swapping/dropping all
+	-- go through the base ENT:CanWear / Use / Unwear (on slot conflicts the base
+	-- unwears the old item and wears the new one); EnsureGear re-issues it on
+	-- respawn. Pattern from the Nu-7 HD sh_mtfhd_gear.lua:9 - do not wrap the
+	-- equipment prototype, one less global intrusion.
 
-	-- 爆头：夜视仪随脑袋一起没（死亡时已随 ItemsTransfered 转移到尸体上，这里直接删）
+	-- Headshot: the NVG goes with the head (on death it has already been moved to
+	-- the corpse by ItemsTransfered, so we just delete it here).
 	local explodeWrapped = false
 	local function WrapExplodeHead()
 		if explodeWrapped or not hg.ExplodeHead then return end
@@ -309,7 +350,7 @@ if SERVER then
 		local orig = hg.ExplodeHead
 		function hg.ExplodeHead(ent, ...)
 			local res = orig(ent, ...)
-			-- 本体在 timer.Simple(0) 里才置 headexploded，延后一帧再删
+			-- The base only sets headexploded inside timer.Simple(0), so delete one frame later
 			timer.Simple(0, function()
 				RemoveNVG(ent)
 			end)
@@ -320,11 +361,13 @@ if SERVER then
 	hook.Add("InitPostEntity", "MTFE11_WrapExplode", WrapExplodeHead)
 
 	--=====================================================================
-	-- 新版夜视仪开关（只服务九尾狐自己那台 ent_new_nvg_base）
-	--   本体 Enable() 是 0.6 秒延迟 + 取反（ent_new_nvg_base.lua:89-102），连点会互相取消
-	--   → 这里直接切网络变量，点一下立即生效。
-	--   ★ 只按 EYES 槽取「本玩家自己的」实体；旧版 nightvision1 / 别的 mod 的夜视仪
-	--     一律不碰，它们的开关仍由本体 9NVG 或那个 mod 自己的入口负责。
+	-- New NVG toggle (only serves the E11 player's own ent_new_nvg_base)
+	--   The base Enable() waits 0.6s and then TOGGLES (ent_new_nvg_base.lua:89-102),
+	--   so double clicks cancel each other -> here we flip the network var
+	--   directly, effective on click.
+	--   NOTE: only reads the entity in THIS player's EYES slot; legacy
+	--   nightvision1 / other mods' NVGs are never touched - their toggle stays
+	--   with the base 9NVG or that mod's own entry.
 	--=====================================================================
 	if util and util.AddNetworkString then
 		util.AddNetworkString("mtfe11_nvg_toggle")
@@ -332,7 +375,7 @@ if SERVER then
 
 	net.Receive("mtfe11_nvg_toggle", function(len, ply)
 		if not IsValid(ply) or ply.PlayerClassName ~= CLASS_NAME then return end
-		if not ModelOK(ply) then return end -- 外观不是九尾狐 → 夜视仪开关不响应
+		if not ModelOK(ply) then return end -- not the E11 model -> NVG toggle ignored
 		if not ply:Alive() or not ply.organism or ply.organism.otrub then return end
 
 		local nvg = FindNVG(ply)
@@ -340,7 +383,7 @@ if SERVER then
 
 		local on = nvg.GetEnabled and nvg:GetEnabled()
 		nvg:SetEnabled(not on)
-		if nvg.SetBlurAfterNVG then nvg:SetBlurAfterNVG(8) end -- 保留本体开场那一下模糊
+		if nvg.SetBlurAfterNVG then nvg:SetBlurAfterNVG(8) end -- keep the base's opening blur
 		if hg and hg.RunZManipAnim then
 			hg.RunZManipAnim(ply, "visordown", on, on and 1 or 1.5)
 		end
@@ -348,8 +391,9 @@ if SERVER then
 end
 
 --=====================================================================
--- 轮盘入口：只在「新版夜视仪真的戴着」时出现
---   旧版 nightvision1 / 其他 mod 的夜视仪 → 我们不出项，由本体 9NVG 或那个 mod 接管
+-- Radial entry: only shows while the NEW NVG is actually worn.
+--   Legacy nightvision1 / other mods' NVGs -> we add no entry; the base 9NVG
+--   or that mod's own entry handles them.
 --=====================================================================
 if CLIENT then
 	local function SendNVGToggle()
@@ -361,13 +405,13 @@ if CLIENT then
 		local ply = LocalPlayer()
 		if not IsValid(ply) or not ply:Alive() then return end
 		if ply.PlayerClassName ~= CLASS_NAME then return end
-		if not ModelOK(ply) then return end -- 外观不是九尾狐 → 不出夜视仪开关
+		if not ModelOK(ply) then return end -- not the E11 model -> no NVG toggle entry
 
 		local org = ply.organism or {}
 		if org.otrub or org.canmove == false then return end
 
-		-- ★ 判据只看「EYES 槽是不是我们的新版夜视仪」：
-		--   没有就不加这一项（把轮盘让给本体/别的 mod）
+		-- NOTE: the only criterion is "is the EYES slot our new NVG?":
+		-- if not, add nothing (leave the radial to the base / other mods).
 		local nvg = FindNVG(ply)
 		if not IsValid(nvg) then return end
 
@@ -382,42 +426,46 @@ if CLIENT then
 end
 
 --=====================================================================
--- 职业进入 / 离开
+-- Class enter / leave
 --=====================================================================
 function CLASS.Off(self)
 	if CLIENT then return end
 
 	self.mtfe11_class = nil
-	self.mtfe11_modelOK = nil   -- 外观校验状态随职业一起清掉
-	self.MeleeDamageMul = nil    -- 恢复本体默认（读取处 or 1）
-	ZCRestoreName(self)          -- 移除 Z-City 显示名前缀，还原进职业前的名字
+	self.mtfe11_modelOK = nil   -- appearance-check state is cleared with the class
+	self.MeleeDamageMul = nil    -- restore the base default (read sites use "or 1")
+	ZCRestoreName(self)          -- remove the Z-City display prefix, restore the pre-class name
 
-	-- 名字颜色还原成进入九尾狐之前的值：
-	--   本体只有 rebel / swat / combine 等部分职业会自己 SetPlayerColor，
-	--   换到无上色的职业（或退出职业）时会残留深棕色
+	-- Restore the name color from before E11:
+	--   only some base classes (rebel / swat / combine ...) set their own
+	--   PlayerColor; switching to an uncolored class (or leaving) would otherwise
+	--   keep the dark brown.
 	if self.mtfe11_zc_base_color then
 		self:SetPlayerColor(self.mtfe11_zc_base_color)
 		self.mtfe11_zc_base_color = nil
 	end
 
-	-- 耳机走经典护甲，随 self.armors 一并清掉
+	-- The headset is a classic armor, cleared together with self.armors
 	self.armors = {}
 	if self.SyncArmor then self:SyncArmor() end
 
-	-- 夜视仪走新装备系统（zc_equipment 数组），不会随 armors 清空 → 主动移除
+	-- The NVG lives in the new equipment system (zc_equipment array) and is not
+	-- cleared with armors -> remove it actively.
 	RemoveNVG(self)
 
-	-- 还原体力/体质字段（血量本就没覆写，无需还原；延迟一帧等 organism 就绪）
+	-- Restore stamina / body stat fields (health was never overwritten; delay a
+	-- frame until the organism is ready)
 	timer.Simple(0, function()
 		if not IsValid(self) then return end
 		local org = self.organism
 		if not org then return end
 		org.recoilmul = nil
 		org.legstrength = nil
-		-- ★ 必须恢复成 1，不能置 nil：sv_blood.lua:116 直接乘 org.bleedingmul，
-		--   没有 or 1 兜底，nil 会让换职业后带伤流血时算术崩溃
+		-- NOTE: must be 1, not nil: sv_blood.lua:116 multiplies org.bleedingmul
+		-- without an "or 1" fallback, so nil would break arithmetic when the
+		-- player bleeds after a class change.
 		org.bleedingmul = 1
-		-- 耐力回复还原本体默认 1（range 没覆写过，不用还原）
+		-- Restore the base stamina regen default 1 (range was never overwritten)
 		if org.stamina then org.stamina["regen"] = 1 end
 	end)
 end
@@ -425,56 +473,68 @@ end
 function CLASS.On(self, subClass)
 	if CLIENT then return end
 
-	-- 归属标记（伤害/移速钩子判定用；共享端用 PlayerClassName，本体同步）
+	-- Ownership marker (used by damage/speed hooks; shared code uses PlayerClassName,
+	-- which the base keeps in sync)
 	self.mtfe11_class = CLASS_NAME
 
 	ApplyAppearance(self)
-	-- 外观初始视为正确；若外观插件随后把模型换成别的皮肤，
-	--   MTFE11_OrgTick（Org Think，0.33 秒检查一次）会关闭职业被动并在控制台提示。
+	-- Assume the appearance is correct initially; if an appearance addon swaps the
+	-- model afterwards, MTFE11_OrgTick (Org Tick, checks every 0.33s) disables the
+	-- class passives and prints a console notice.
 	self.mtfe11_modelOK = true
-	-- 放在外观应用之后：若本体外观流程会写显示名，这里基于最终结果加前缀
+	-- After appearance is applied: if the base appearance flow writes a display
+	-- name, add the prefix based on the final result here.
 	ZCSetName(self)
-	-- 名字颜色（深棕）：本体给名字上色只认 PlayerColor，不是 NWString
-	--   记下进入前的颜色，换职业时还原（本体只有部分职业会自己上色）
+	-- Name color (dark brown): the base colors names only via PlayerColor, not NWString.
+	--   Record the color from before entering; restore it on class change (only
+	--   some base classes color themselves).
 	if self.mtfe11_zc_base_color == nil then
 		self.mtfe11_zc_base_color = self:GetPlayerColor()
 	end
 	self:SetPlayerColor(ZC_NAME_COLOR:ToVector())
 
-	-- 体质增益 + 护甲穿戴（organism 未就绪时由 ApplyBuffsWhenReady 自动重试）
+	-- Body buffs + armor equip (ApplyBuffsWhenReady retries when the organism is
+	-- not created yet)
 	timer.Simple(0, function()
 		if not IsValid(self) or self.mtfe11_class ~= CLASS_NAME then return end
 		ApplyBuffsWhenReady(self)
 		ApplyArmor(self)
 	end)
 
-	-- ★ 出生武器发放：本体的 CLASS.GiveEquipment【不会】被框架自动调用，
-	--   各职业都是在自己的 On 里显式派发（本体 sh_refuge.lua:261 / sh_rebel.lua:246）。
-	--   PlayerClassEvent 的实现是 CLASS[name](self, ...)（sh_tier_0.lua:9-13）。
-	--   ★ 不能写 self:GiveEquipment(...)：self 是玩家，方法定义在 CLASS 表上，
-	--     那样会报 "attempt to call method 'GiveEquipment' (a nil value)"。
+	-- NOTE: spawn loadout - the base does NOT call CLASS.GiveEquipment
+	-- automatically; every class dispatches it explicitly inside its own On
+	-- (base sh_refuge.lua:261 / sh_rebel.lua:246).
+	--   PlayerClassEvent is implemented as CLASS[name](self, ...)
+	--   (sh_tier_0.lua:9-13).
+	--   NOTE: do NOT write self:GiveEquipment(...) - self is the player while the
+	--   method lives on the CLASS table, which errors with "attempt to call method
+	--   'GiveEquipment' (a nil value)".
 	if not (type(subClass) == "table" and subClass.bNoEquipment) then
 		self:PlayerClassEvent("GiveEquipment", self.subClass)
 	end
 end
 
 --=====================================================================
--- 图示装备清单：投掷物 / 医疗物资 / 近战（与 P90、格洛克一起发放）
---   ★ 这些 SWEP 全部来自 Z-City 本体；本文件只按 class 名调用 ply:Give(...)，
---     不引用、不复制、不修改任何外部插件的文件与资源。
---   ★ GiveIfExists 用 weapons.GetStored 判注册：某插件没挂载时静默跳过，
---     不会因为未知 SWEP 报错，也不影响其它装备发放。
---   ★ 右侧注释是截图里的显示名，便于核对；改清单不影响任何核心数值。
+-- Illustrated loadout: throwables / medical items / melee (issued together with
+-- the P90 and Glock).
+--   NOTE: all these SWEPs come from the Z-City base; this file only calls
+--   ply:Give(...) by class name - it does not reference, copy or modify any
+--   external addon file or asset.
+--   NOTE: GiveIfExists checks registration via weapons.GetStored, so a missing
+--   addon is skipped silently, unknown SWEPs never error, and the rest of the
+--   loadout still goes out.
+--   NOTE: the right-hand comments are the display names from screenshots, handy
+--   for cross-checking; editing the list affects no core stat.
 --=====================================================================
 MTFE11.EXTRA_LOADOUT = {
-	-- 投掷物 / 爆炸物
-	"weapon_hg_rgd_tpik",           -- RGD-5（本体；替换原 Eihandgranate，去掉 waz 依赖）
-	"weapon_hg_f1_tpik",            -- F1（本体）
-	"weapon_hg_flashbang_tpik",     -- Flashbang（本体）
-	"weapon_traitor_ied",           -- Improvised Explosive C / IED（本体，纸盒装 C4）
-	"weapon_hg_smokenade_tpik",     -- Saltpeter Smoke Bomb（本体；替换原 M18，彻底去掉 waz 依赖）
-	"weapon_hg_type59_tpik",        -- Type-59 Grenade（本体）
-	-- 医疗（全部 Z-City 本体内置，不再引用同人医疗mod）
+	-- Throwables / explosives
+	"weapon_hg_rgd_tpik",           -- RGD-5 (base; replaces the old Eihandgranate, drops the waz dependency)
+	"weapon_hg_f1_tpik",            -- F1 (base)
+	"weapon_hg_flashbang_tpik",     -- Flashbang (base)
+	"weapon_traitor_ied",           -- Improvised Explosive C / IED (base, cardboard-box C4)
+	"weapon_hg_smokenade_tpik",     -- Saltpeter Smoke Bomb (base; replaces the old M18, fully drops the waz dependency)
+	"weapon_hg_type59_tpik",        -- Type-59 Grenade (base)
+	-- Medical (all built into the Z-City base; no fan medical mod referenced)
 	"weapon_bandage_sh",            -- Bandage
 	"weapon_bigbandage_sh",         -- Big bandage
 	"weapon_betablock",             -- Beta-Blocker
@@ -489,13 +549,13 @@ MTFE11.EXTRA_LOADOUT = {
 	"weapon_painkillers",           -- Painkillers
 	"weapon_thiamine",              -- Thiamine
 	"weapon_tourniquet",            -- Tourniquet
-	-- 近战
-	"weapon_sogknife",              -- SOG SEAL 2000（本体）
-	-- 工具
-	"weapon_grapplinghook",         -- Grappling Hook（本体）
-	"weapon_walkie_talkie",         -- Walkie-talkie（本体，替代耳机对讲）
-	-- 枪械
-	"weapon_taser",                 -- Taser X26 / 泰瑟 X26（本体）
+	-- Melee
+	"weapon_sogknife",              -- SOG SEAL 2000 (base)
+	-- Tools
+	"weapon_grapplinghook",         -- Grappling Hook (base)
+	"weapon_walkie_talkie",         -- Walkie-talkie (base, replaces headset radio)
+	-- Firearms
+	"weapon_taser",                 -- Taser X26 (base)
 }
 
 local function GiveIfExists(ply, class)
@@ -505,59 +565,66 @@ local function GiveIfExists(ply, class)
 end
 
 --=====================================================================
--- 出生装备发放（由上面 CLASS.On 的 PlayerClassEvent 调用）
---   ★ 写法参照本体 rebel 职业：sh_rebel.lua:245-247 在 On 里派发
---     PlayerClassEvent("GiveEquipment", ...)，:298 的 CLASS.GiveEquipment
---     里用 self:Give(...) 发放。武器 / 夜视仪 / 耳机 / 图示物资都在这一个入口。
---   ★ 不再发放防毒面具：角色已内置防毒免疫，无需占用 face 槽
+-- Spawn loadout (called by CLASS.On above through PlayerClassEvent)
+--   NOTE: pattern mirrors the base rebel class: sh_rebel.lua:245-247 dispatches
+--   PlayerClassEvent("GiveEquipment", ...) inside On, and
+--   CLASS.GiveEquipment at :298 issues with self:Give(...). Weapons / NVG /
+--   headset / illustrated supplies all flow from this single entry.
+--   NOTE: the gas mask is not issued here - the class is already gas-immune via
+--   its mask2 equip path, so it does not need a second face-slot item.
 --=====================================================================
 function CLASS.GiveEquipment(self, subClass)
 	local ply = self
 
-	-- 主武器
+	-- Primary weapons
 	ply:Give("weapon_p90")
 	ply:Give("weapon_glock18c")
 	ply:Give("weapon_hands_sh")
 
-	-- 图示装备物资（缺哪个插件就跳过哪个，不报错）
+	-- Illustrated supplies (missing addons are skipped, no errors)
 	for _, class in ipairs(MTFE11.EXTRA_LOADOUT) do
 		GiveIfExists(ply, class)
 	end
 
-	-- 泰瑟枪本体只给 1 发弹匣、没有备用弹（Primary.DefaultClip=1），
-	--   照本体给泰瑟补备用弹匣的惯例补一点（旧版 sv_criresp.lua 已在新构建中移除，
-	--   但 GiveAmmo 到 "Taser Cartridge" 的写法仍然有效）
+	-- The base gives the taser only one magazine with no spare ammo
+	-- (Primary.DefaultClip=1); follow the base habit of topping up taser ammo
+	-- (the old sv_criresp.lua was removed in the new build, but GiveAmmo into
+	-- "Taser Cartridge" still works).
 	local taser = ply:GetWeapon("weapon_taser")
 	if IsValid(taser) then
 		ply:GiveAmmo(4, taser:GetPrimaryAmmoType(), true)
 	end
 
-	-- 夜视仪（EYES 新装备系统）+ 耳机（ears headphones1）
-	--   EnsureGear 是上面本文件里的服务端函数，幂等；客户端为 nil，判空即可
+	-- NVG (EYES new equipment system) + headset (ears headphones1)
+	--   EnsureGear is the server-side function above, idempotent; nil on the
+	--   client, so the nil check is required.
 	if EnsureGear then EnsureGear(ply) end
 end
 
--- CLASS.Think 刻意不定义：本体 PlayerClassEvent(sh_tier_0.lua:9-13) 有判空；
--- 血量与耐力上限都由本体自己每帧管理，职业不需要每帧钩子。
+-- CLASS.Think is intentionally not defined: the base PlayerClassEvent
+-- (sh_tier_0.lua:9-13) nil-checks it; health and stamina caps are managed by the
+-- base every frame, so the class needs no per-frame hook.
 
 --=====================================================================
--- 移速 ×1.35（双端注册，HG_MovementCalc_2，GOC 同款）
---   ★ 数值取自 CFG.SPEED_MUL，改 CFG 即可，这里不用动
+-- Movement speed x1.35 (registered on both realms, HG_MovementCalc_2, same as GOC)
+--   NOTE: the value comes from CFG.SPEED_MUL; edit CFG, not this hook.
 --=====================================================================
 local SPEED_MUL = CFG.SPEED_MUL
 hook.Add("HG_MovementCalc_2", "MTFE11_Speed", function(mul, ply, cmd, mv)
 	if not IsValid(ply) or ply.PlayerClassName ~= CLASS_NAME then return end
-	if not ModelOK(ply) then return end -- 外观不是九尾狐 → 不给移速加成
+	if not ModelOK(ply) then return end -- not the E11 model -> no speed bonus
 
 	mul[1] = (mul[1] or 1) * SPEED_MUL
 end)
 
 if SERVER then
-	-- 抗疼系数提成 local：每发子弹都要用，避免每次表查找（CFG 是静态的）
+	-- Hoist the pain multiplier into a local: every bullet uses it, avoid a table
+	-- lookup per call (CFG is static).
 	local PAINMUL = CFG.PAINMUL
 
-	-- 归属判定（用 On 里设置的 mtfe11_class 标记）
-	--   ★ 外观不是九尾狐模型 → 视为"职业未生效"（皮肤换回去后自动恢复）
+	-- Ownership check (uses the mtfe11_class marker set in On)
+	--   NOTE: not the E11 model -> treat the class as inactive (restored when the
+	--   skin is switched back).
 	local function GetMTFPly(ent)
 		local ply = ent:IsPlayer() and ent or (hg.RagdollOwner and hg.RagdollOwner(ent))
 		if not IsValid(ply) or not ply:IsPlayer() then return end
@@ -566,117 +633,46 @@ if SERVER then
 		return ply
 	end
 
-	-- 是否穿着九尾狐护甲：单参，活人传玩家、尸体传自己（调用处按需传两次）
-	--   ★ 外观不对时护甲也不再计算减伤（尸体同理，尸体模型＝死前模型）
-	local function HasMTFArmor(ent)
-		return IsValid(ent) and ent.armors ~= nil and ModelOK(ent)
-			and (ent.armors["torso"] == "mtfe11_armor" or ent.armors["head"] == "mtfe11_helmet")
-	end
-
-	-- 命中点是否落在甲板局部盒内（只在这里吃钝伤吸收）。
-	-- hitgroup 在本体这版不可靠，而且手臂 hitgroup 会把前臂/手也算进去；
-	-- 直接按甲板骨骼位置 + 半尺寸判定，没甲的腿/手/前臂完全不吃减伤。
-	local localAng = Angle(0, 0, 0)
-	local HIT_TOL = 2
-
-	-- ★ 性能：LookupBone 的结果只跟模型有关（骨骼名静态）→ 按模型缓存索引。
-	--   原来每发子弹都要做 9 次引擎查找，现在每个模型只查一次。
-	local boneIndexCache = {} -- [model] = { [boneName] = index | false }
-	local function ArmorBoneIndex(body, model, boneName)
-		local map = boneIndexCache[model]
-		if not map then
-			map = {}
-			boneIndexCache[model] = map
-		end
-		local idx = map[boneName]
-		if idx == nil then
-			idx = body:LookupBone(boneName) or false
-			map[boneName] = idx
-		end
-		return idx or nil
-	end
-
-	local function HitProtectedBone(ply, dmgInfo)
-		local layers = E11NTF and E11NTF.ARMOR_LAYERS
-		if not layers then return false end
-
-		local body = hg.GetCurrentCharacter and hg.GetCurrentCharacter(ply) or ply
-		if not IsValid(body) then return false end
-		local armors = ply.armors
-		if not armors then return false end
-
-		local dmgPos = dmgInfo:GetDamagePosition()
-		local model = body:GetModel()
-		for boneName, defs in pairs(layers) do
-			local boneIndex = ArmorBoneIndex(body, model, boneName)
-			if boneIndex then
-				local bonePos, boneAng = body:GetBonePosition(boneIndex)
-				if bonePos then
-					local localPos = WorldToLocal(dmgPos, localAng, bonePos, boneAng)
-					for _, layer in ipairs(defs) do
-						local armorID, _, offset, _, halfSize = layer[1], layer[2], layer[3], layer[4], layer[5]
-						if (armors["torso"] == armorID or armors["head"] == armorID) and offset and halfSize then
-							if math.abs(localPos.x - offset.x) <= halfSize.x + HIT_TOL
-								and math.abs(localPos.y - offset.y) <= halfSize.y + HIT_TOL
-								and math.abs(localPos.z - offset.z) <= halfSize.z + HIT_TOL then
-								return true
-							end
-						end
-					end
-				end
-			end
-		end
-		return false
-	end
-
 	--=====================================================================
-	-- 主缩放层：PreHomigradDamage（本体整条伤害链的最前置钩子 = 最高计算优先级）
-	--   ★ 为什么放这里：本体 sv_input.lua:612 调本钩子，紧接着 :615 就把
-	--     dmgInfo:GetDamage() 快照进 dmg_before，之后 DamageTypeAffliction 靠它算
-	--     流血/疼痛/休克等真实伤害。如果把护甲削减放到器官层回调（Trace 之后），
-	--     dmg_before 已经取好，削减会被漏掉 → 密集命中时表现就是"防弹机制没生效"。
-	--   ★ 本钩子是同步直算：无 timer、无网络、无冷却、无按帧缓存，
-	--     每一发子弹都独立即时结算，高频射击不会互相挤掉。
+	-- Pain snapshot: PreHomigradDamage is the first hook of the base damage chain
+	-- (sv_input.lua:612) and runs before the base adds this hit's pain
+	-- (sv_input:812). Record org.painadd + frame time here so HomigradDamage can
+	-- cut only the newly added part.
+	--   NOTE: armor absorption is settled in sh_mtfe11_armor.lua - impact force in
+	--   the plate callback, the final health-damage scale in HomigradDamage (after
+	--   the base's dmg_before snapshot / organ trace / affliction / wound), so this
+	--   hook no longer touches dmgInfo at all. Only the pain snapshot remains here.
+	--   NOTE: synchronous: no timer, network, cooldown or per-frame cache; the
+	--   frame-time check prevents a stale snapshot from later melee/fall damage.
 	--=====================================================================
-	hook.Add("PreHomigradDamage", "MTFE11_MainResist", function(ply, dmgInfo, hitgroup, ent, harm)
+	hook.Add("PreHomigradDamage", "MTFE11_MainResist", function(ply, dmgInfo)
 		if not IsValid(dmgInfo) then return end
-
-		-- ★ 先人后甲（Gordon / 联合军同结构）：非九尾狐且两边都没穿九尾狐甲 → 直接走人
 		local mtfPly = GetMTFPly(ply)
-		local armored = HasMTFArmor(ply) or HasMTFArmor(ent)
-		if not mtfPly and not armored then return end
-
-		-- ★ 疼痛快照：本钩子跑在本体把本次伤害的痛觉写进 org.painadd（sv_input:965）之前，
-		--   先记下当前值 + 本帧时间；HomigradDamage 里只削「本次新增」的那一段。
-		--   校验帧时间是为了防止：本次流程提前 return（没走到 HomigradDamage）时，
-		--   旧快照被后面的「不经过 Pre 的伤害」误用（近战 / 摔伤）。
-		local org = mtfPly and mtfPly.organism
+		if not mtfPly then return end
+		local org = mtfPly.organism
 		if org then
 			org.mtfe11_painBefore = org.painadd or 0
 			org.mtfe11_painFrame  = CurTime()
 		end
-
-		-- ★ 护甲钝伤吸收 28%，只作用于命中点落在甲板内的子弹（腿/手/前臂/板外不吃）
-		--   例：穿透指数 15、伤害 100 的子弹（躯干防护 13 时会被击穿；
-		--       头部 10.4 / 颈·躯干·上臂 13 同理按各自防护值判定）
-		--   100 → 护甲扣 28 → 72（身体端不再额外乘任何系数）
-		if dmgInfo:IsDamageType(DMG_BULLET + DMG_BUCKSHOT)
-			and HitProtectedBone(mtfPly or ply, dmgInfo) then
-			dmgInfo:ScaleDamage(CFG.ARMOR_BLUNT_KEEP)
-		end
 	end)
 
 	--=====================================================================
-	-- 疼痛（走本体自己的 organ 字段，不新造字段）
-	--   疼痛：org.painadd 是本体在 sv_input:812 累加的「待入账痛觉」缓冲，
-	--         sv_pain 每 tick 从它往 org.avgpain 里搬 → 只削这个缓冲的「本次新增量」。
-	--   ★ 为什么不能直接乘 org.pain：org.pain 由 sv_pain 每 tick 用 avgpain 重算，
-	--     乘完下一 tick 就被覆盖（旧写法等于没生效）。
-	--   ★ 恐惧：不做任何修改，九尾狐完全走本体原版（sv_pulse 每 tick 重算）。
-	--   ★ 覆盖三条路径：
-	--     ① 主链（子弹/爆炸/割伤…）→ Pre 同帧快照，精确到"这一发"
-	--     ② 近战等直接调 HomigradDamage 的 → 每 tick 基线（MTFE11_OrgTick）
-	--     ③ 摔伤/物理撞击 → 包装 hg.velocityDamage（本体在它内部才加痛）
+	-- Pain (uses the base organ fields; no new fields invented)
+	--   Pain: org.painadd is the base "pending pain" buffer accumulated at
+	--   sv_input:812; sv_pain moves it into org.avgpain every tick -> we only cut
+	--   the NEWLY added part of this buffer.
+	--   NOTE: why not just multiply org.pain: org.pain is recomputed by sv_pain
+	--   from avgpain every tick, so a multiplication is overwritten next tick
+	--   (the old approach did nothing).
+	--   NOTE: fear is left completely alone - E11 uses the base logic (sv_pulse
+	--   recomputes it every tick).
+	--   NOTE: three paths covered:
+	--     1) main chain (bullets/blasts/slashes...) -> same-frame Pre snapshot,
+	--        exact per shot
+	--     2) melee etc. calling HomigradDamage directly -> per-tick baseline
+	--        (MTFE11_OrgTick)
+	--     3) fall / physical impact -> wrapped hg.velocityDamage (the base adds
+	--        pain inside it)
 	--=====================================================================
 	hook.Add("HomigradDamage", "MTFE11_Toughness", function(ply, dmgInfo, hitgroup, ent, harm)
 		if not IsValid(dmgInfo) then return end
@@ -688,7 +684,8 @@ if SERVER then
 
 		local painadd = org.painadd or 0
 
-		-- ① 主链（子弹 / 爆炸 / 割伤…）：用 Pre 钩子的同帧快照，精确到"这一发"
+		-- 1) Main chain (bullets / blasts / slashes...): same-frame snapshot from
+		-- the Pre hook, exact per shot
 		local before = org.mtfe11_painBefore
 		if before and org.mtfe11_painFrame and (CurTime() - org.mtfe11_painFrame) < 0.05 then
 			if painadd > before then
@@ -698,7 +695,8 @@ if SERVER then
 			org.mtfe11_painBefore = nil
 			org.mtfe11_painFrame = nil
 		else
-			-- ② 近战这类不经过 Pre 的伤害：用本 tick 基线（MTFE11_OrgTick 每 tick 刷新）
+			-- 2) Melee and other damage that skips Pre: use this tick's baseline
+			-- (MTFE11_OrgTick refreshes it every tick)
 			local base = org.mtfe11_painBase
 			if base and painadd > base then
 				painadd = base + (painadd - base) * PAINMUL
@@ -706,20 +704,25 @@ if SERVER then
 			end
 		end
 
-		-- 基线同步到削减后的值：同一 tick 内多次伤害不会二次打折
+		-- Sync the baseline to the reduced value: multiple hits in one tick never
+		-- get discounted twice
 		org.mtfe11_painBase = painadd
 	end)
 
 	--=====================================================================
-	-- Org Think 统一钩子（搭本体 10Hz 便车，整包只注册这一个）
-	--   ① 疼痛基线：每 tick 记一次 org.painadd（给不走 Pre 的伤害当参照）
-	--   ② 外观看门狗：每人每 0.33 秒才检查一次模型（换皮肤是低频操作）
-	--   合并后每个 organism 每 tick 只付一次钩子调用，且非九尾狐在首行就返回。
+	-- Unified Org Think hook (rides the base 10Hz loop; the whole addon registers
+	-- only this one)
+	--   1) pain baseline: record org.painadd once per tick (reference for damage
+	--      that skips Pre)
+	--   2) appearance watchdog: check the model every 0.33s per player (switching
+	--      skins is a low-frequency action)
+	--   Merged, each organism pays one hook call per tick and non-E11 returns on
+	--   the first line.
 	--=====================================================================
 	hook.Add("Org Think", "MTFE11_OrgTick", function(owner, org)
 		if not org or not IsValid(owner) or not IsMTF(owner) then return end
 
-		-- ② 外观（低频）
+		-- 2) Appearance (low frequency)
 		local now = CurTime()
 		if now >= (owner.mtfe11_nextModelCheck or 0) then
 			owner.mtfe11_nextModelCheck = now + 0.33
@@ -727,12 +730,13 @@ if SERVER then
 			if ok ~= owner.mtfe11_modelOK then
 				owner.mtfe11_modelOK = ok
 				if ok then
-					ApplyBuffs(owner) -- 外观换回来了：体质补回
+					ApplyBuffs(owner) -- appearance restored: buffs back
 					local msg = "[E11NTF] " .. owner:Nick() .. " restored the E11 model - class features re-enabled."
 					print(msg)
 					owner:PrintMessage(HUD_PRINTCONSOLE, msg)
 				else
-					-- 外表不是九尾狐：撤掉体质被动（各伤害/移速钩子仍会按 ModelOK 即时跳过）
+					-- Not the E11 appearance: drop the passive buffs (the damage /
+					-- speed hooks still skip instantly via ModelOK).
 					org.recoilmul = nil
 					org.bleedingmul = 1
 					org.legstrength = nil
@@ -745,16 +749,18 @@ if SERVER then
 			end
 		end
 
-		-- ① 疼痛基线（外观不对时不维护；缓冲会在恢复后重新同步）
+		-- 1) Pain baseline (not maintained with the wrong appearance; it
+		-- re-syncs once restored)
 		if owner.mtfe11_modelOK ~= false then
 			org.mtfe11_painBase = org.painadd or 0
 		end
 	end)
 
 	--=====================================================================
-	-- 摔伤 / 物理撞击：本体 hg.velocityDamage 内部才给 painadd 加值，而它自己的
-	--   HomigradDamage 调用发生在加值之前 → 只能在函数返回后按 delta 补削。
-	--   只对九尾狐生效，其他玩家完全走原版。
+	-- Fall / physical impact: the base hg.velocityDamage adds pain inside itself,
+	-- while its own HomigradDamage call happens BEFORE that addition -> the only
+	-- way is to cut the delta after the function returns.
+	--   Applies to E11 only; every other player runs vanilla.
 	--=====================================================================
 	local velocityWrapped = false
 	local function WrapVelocityDamage()
@@ -771,7 +777,7 @@ if SERVER then
 				if now > before then
 					org.painadd = before + (now - before) * PAINMUL
 				end
-				org.mtfe11_painBase = org.painadd or 0 -- 基线跟着走，避免下一条路径误判
+				org.mtfe11_painBase = org.painadd or 0 -- keep the baseline in sync so the next path does not misjudge
 			end
 			return res
 		end
@@ -780,37 +786,43 @@ if SERVER then
 	hook.Add("InitPostEntity", "MTFE11_WrapVelocity", WrapVelocityDamage)
 
 	--=====================================================================
-	-- 重生补挂：本体 "Player Spawn"（homigrad-inventory 钩子，先注册）会同步
-	--     清空 ply.armors。本钩子后注册，在同一次事件里"清空之后"同步补穿，
-	--     彻底消除延迟补挂与清甲的竞态（否则 armors 最终为空 → 护甲不挡伤）。
-	--     护甲 / 夜视仪 / 耳机 / 体质 / 名字前缀 全在这一个入口补。
+	-- Respawn re-apply: the base "Player Spawn" (homigrad-inventory hook,
+	-- registered earlier) synchronously clears ply.armors. This hook registers
+	-- later and re-equips in the SAME event, right after the clear, eliminating
+	-- the late-equip / armor-clear race (otherwise armors ends up empty -> no
+	-- damage blocking).
+	--   Armor / NVG / headset / body stats / name prefix all flow from this one entry.
 	--=====================================================================
 	hook.Add("Player Spawn", "MTFE11_Rebuff", function(ply)
 		if not IsValid(ply) then return end
 		if not IsMTF(ply) then return end
 
-		-- 体质：organism 可能还没建好 → ApplyBuffsWhenReady 自带重试
-		--   （重生时本体 Org Clear 已把 recoilmul / legstrength / bleedingmul 重置成 1，
-		--     漏一次就等于这一条命体质全废）
+		-- Body stats: the organism may not exist yet -> ApplyBuffsWhenReady retries
+		--   (on respawn the base Org Clear already reset recoilmul / legstrength /
+		--   bleedingmul to 1; missing one application wastes the whole life's buffs)
 		ApplyBuffsWhenReady(ply)
-		-- 护甲必须同步补穿（延后会与本体 Player Spawn 清空 armors 产生竞态）
+		-- Armor must be re-equipped synchronously (delaying races the base Player
+		-- Spawn armor clear)
 		ApplyArmor(ply)
-		-- face 槽兜底：本体清甲后别的插件仍可能写入旧面罩 → 当场 + 半秒后各清一次
+		-- Face slot fallback: after the base armor clear another addon may still
+		-- write an old mask -> clean now and again half a second later
 		EnforceFaceArmor(ply)
 		timer.Simple(0.5, function()
 			if IsValid(ply) then EnforceFaceArmor(ply) end
 		end)
-		ZCSetName(ply) -- 重生兜底：确保九尾狐状态下 Z-City 显示名前缀始终在
+		ZCSetName(ply) -- respawn fallback: keep the Z-City display prefix while E11
 
-		-- 装备补发（夜视仪 + 耳机）；reported 置空 → 每次重生重新打印一次发装结果
+		-- Re-issue gear (NVG + headset); clear "reported" so the issue result is
+		-- printed once per respawn
 		ply.mtfe11_gear_reported = nil
 		EnsureGear(ply)
 	end)
 
 	--=====================================================================
-	-- 体质重挂（参考 NU7 sh_mtfhd.lua:442 的 Org Clear 写法）
-	--   本体每次重建 organism 都会把 recoilmul / legstrength / bleedingmul 硬写回 1；
-	--   本钩子注册晚于本体 "Main"，在"清空之后"紧接着重挂 → 不再靠 timer 猜时序。
+	-- Body stat re-apply (pattern from NU7 sh_mtfhd.lua:442's Org Clear approach)
+	--   Every organism rebuild hard-resets recoilmul / legstrength /
+	--   bleedingmul to 1; this hook registers after the base "Main" and re-applies
+	--   right after the clear -> no more guessing the timing with timers.
 	--=====================================================================
 	hook.Add("Org Clear", "MTFE11_BuffsOnClear", function(org)
 		local owner = org and org.owner
@@ -819,11 +831,12 @@ if SERVER then
 	end)
 
 	--=====================================================================
-	-- （外观 / 疼痛基线已合并到上面的 MTFE11_OrgTick，这里不再单独挂 Org Think）
+	-- (Appearance / pain baseline were merged into MTFE11_OrgTick above, so no
+	-- separate Org Think hook is registered here.)
 	--=====================================================================
 
 	--=====================================================================
-	-- 控制台指令：切换职业（便于测试）
+	-- Console command: switch class (for testing)
 	--=====================================================================
 	concommand.Add("mtfe11_class", function(ply, cmd, args)
 		if not IsValid(ply) then return end
@@ -853,18 +866,20 @@ if SERVER then
 end
 
 --=====================================================================
--- 脚步音（HG_PlayerFootstep 为纯服务端钩子）
---     ★ 蹲下是 ply:Crouching()，本体没有 ply:IsCrouching()
+-- Footsteps (HG_PlayerFootstep is a server-only hook)
+--     NOTE: crouching is ply:Crouching(); the base has no ply:IsCrouching().
 --=====================================================================
 if SERVER then
-	-- ★ 性能优化：脚步音路径是静态映射，每种原始音只算一次并缓存。
-	--   原来【每一步】都做 string.Replace + SoundDuration（后者要查音效信息，
-	--   是脚步这种高频钩子里最贵的一处）。结果完全一致，只是不再重复计算。
+	-- NOTE: performance - the footstep path is a static mapping, so each source
+	-- sound is computed once and cached. Previously EVERY step did
+	-- string.Replace + SoundDuration (the latter queries sound info and is the
+	-- most expensive part of a high-frequency hook like footsteps). Results are
+	-- identical, just not recomputed.
 	local footstepSoundCache = {}
 
 	hook.Add("HG_PlayerFootstep", "MTFE11_Footsteps", function(ply, pos, foot, sound, volume, rf)
 		if not (ply:Alive() and ply.PlayerClassName == CLASS_NAME) then return end
-		if not ModelOK(ply) then return end -- 外观不是九尾狐 → 用回本体脚步音
+		if not ModelOK(ply) then return end -- not the E11 model -> base footstep sound
 		local ent = hg.GetCurrentCharacter(ply)
 		if (ply:IsWalking() or ply:Crouching()) or ent ~= ply then return end
 
@@ -872,7 +887,7 @@ if SERVER then
 		if snd == nil then
 			snd = "zcitysnd/" .. string.Replace(sound, "player/footsteps", "player/footsteps_military/")
 			if SoundDuration(snd) <= 0 then
-				snd = sound -- 缺失脚步音兜底
+				snd = sound -- missing footstep sound: fall back
 			end
 			footstepSoundCache[sound] = snd
 		end
@@ -883,10 +898,11 @@ if SERVER then
 end
 
 --=====================================================================
--- 兼容层（客户端）：本体 weapon_grapplinghook.lua:402/:424 用
---   `if self.DatWorldModel then` 判不住 NULL 实体（Lua 里 truthy），
---   失效后每帧 DrawModel 报错刷屏。只包一层 DrawWorldModel，
---   调用前把失效引用清成 nil，让本体自己的 else 分支重建；无常驻 Think。
+-- Compatibility shim (client): the base weapon_grapplinghook.lua:402/:424 uses
+--   `if self.DatWorldModel then` which cannot detect a NULL entity (truthy in
+--   Lua), so after it becomes invalid DrawModel errors every frame and floods
+--   the console. We only wrap DrawWorldModel once and clear the stale reference
+--   before calling so the base's own else branch rebuilds it; no resident Think.
 --=====================================================================
 if CLIENT then
 	do
@@ -912,7 +928,7 @@ if CLIENT then
 					self.DatWorldModel = nil
 					if not warned then
 						warned = true
-						print("[E11NTF] Grappling Hook 渲染异常已拦截: " .. tostring(err))
+						print("[E11NTF] Grappling Hook render error intercepted: " .. tostring(err))
 					end
 				end
 			end

@@ -1,17 +1,33 @@
 --[[=====================================================================
-	九尾狐（MTF-E11）· 护甲系统
+	MTF E11 "Nine-Tailed Fox" - armor system
 
-	结构照 Combine：hg.armor[torso/head] 注册 + organism.input_list 回调 +
-	additional 碰撞盒层。防护值【分层】：头部 10.4 / 颈·躯干·上臂·骨盆前后板 13，
-	写在各层第 8 项，回调按命中板独立判定。
-	骨盆只有前板+后板（左右侧、底面不设防）；大腿/小腿/前臂不挂层。
+	Structure mirrors the Combine armor: hg.armor[torso/head] registration +
+	organism.input_list callbacks + additional hitbox layers. Protection is
+	per-layer: head top/back/ears 10.4, face 4.4 (blocks up to .40 S&W),
+	neck/torso/upper arms/pelvis front+back 13, stored as item 8 of each layer;
+	the callback judges each plate separately.
+	Head defense is DISTRIBUTED like the base SWAT helmet (top + back + ears),
+	not one box over the whole head; the face plate is a separate low-rated
+	plate in front of the jaw/skull.
+	Pelvis only has a front and a back plate (sides and bottom are unprotected);
+	thighs / calves / forearms have no layer.
 
-	★ protec() 是本体的文件局部函数，这里按同一公式自行实现：
-	    prot = 命中板 rating - 子弹穿透值
-	  伤害削减（钝伤 28% + 身体 1.0）统一在 sh_mtfe11.lua 的 PreHomigradDamage
-	  前置结算；本回调只负责转钝伤 / 停子弹 / 削冲击力 / 命中特效。
-	★ GetHitBoxOrgans(model, ent) 的 ent 不能传 nil（内部 ThatPlyIsFemale 会解引用），
-	  否则整个文件加载中断 → 护甲层与 input_list 全不注册、子弹直接穿身。
+	NOTE: protec() is a file-local function in the base; we re-implement the same
+	formula here: prot = plate rating - bullet penetration.
+	Armor absorption: a bullet that hits a plate always has its impact force
+	x0.72 (CFG.ARMOR_BLUNT_KEEP); its damage is x0.72 ONLY when the plate stops
+	(blocks) the bullet. If the bullet penetrates, damage is NOT reduced - only
+	impact force is. The damage scale is applied in the HomigradDamage cleanup
+	hook, i.e. AFTER the base's dmg_before snapshot, organ trace, wound
+	settlement and affliction - so only the final health damage is reduced;
+	bleeding / pain / shock / organ / headshot multiplier / wound all come
+	through at full strength.
+	This callback stops the bullet, converts it to blunt damage on a block,
+	scales impact force and spawns hit effects.
+	NOTE: GetHitBoxOrgans(model, ent) must never receive a nil ent (it
+	dereferences ThatPlyIsFemale internally); otherwise this whole file aborts on
+	load, no layers or input_list entries get registered, and bullets pass
+	straight through.
 =====================================================================]]
 
 E11NTF = E11NTF or {}
@@ -20,17 +36,21 @@ E11NTF.armorLoaded = true
 
 local CFG           = (MTFE11 and MTFE11.CFG) or {}
 
--- 分层防弹指数：头部 10.4 / 颈·躯干·左右上臂·骨盆 13
---   ★ 每块护甲板的第 8 项 = 该板自己的防弹指数，MTFE11Protect 从 organ[8] 读，
---     而不是用全局常量 → 不同部位穿透判定各自独立。
+-- Per-layer ballistic rating: head top/back/ears 10.4, face 4.4,
+-- neck/torso/upper arms/pelvis 13.
+--   NOTE: item 8 of each plate is that plate's own rating; MTFE11Protect reads
+--   organ[8] instead of a global constant, so every body part penetrates
+--   independently.
 --=====================================================================
-local ARMOR_RATING = 13   -- 颈、躯干、左右上臂、骨盆主值
-local HEAD_RATING  = 10.4 -- 头部（整头一个盒子，不再分面部）
+local ARMOR_RATING = 13   -- neck, torso, upper arms, pelvis main value
+local HEAD_RATING  = 10.4 -- head top / back / ears
+local FACE_RATING  = 4.4  -- face plate: blocks up to .40 S&W (4.3); .50 AE JHP (5.4) and stronger penetrate
 
 --=====================================================================
--- 1) 护甲数据（躯干 + 头部）
---    几何/骨骼照抄本体的 cmb_armor / cmb_helmet
---    ★ 必须放在 if SERVER 之外（客户端渲染也查 hg.armor[placement][id]）
+-- 1) Armor data (torso + head)
+--    Geometry/bones copied from the base cmb_armor / cmb_helmet.
+--    NOTE: must live outside "if SERVER" - the client renderer also looks up
+--    hg.armor[placement][id].
 --=====================================================================
 hg.armor = hg.armor or {}
 hg.armor.torso = hg.armor.torso or {}
@@ -55,25 +75,37 @@ hg.armor.head["mtfe11_helmet"] = {
 }
 
 --=====================================================================
--- 护甲层布局
---   organ[5] 是【半尺寸】，中心 = LocalToWorld(organ[3], organ[4])；
---   命中取射线最近交点 → 护甲盒要比器官更外扩才会先命中。
---   头/颈/胸/侧腹/上臂 = 全向；骨盆 = 只有前板+后板（本体 Pelvis 轴向
---   X 左右 / Y 上下 / Z 前后、--back 在 Z≈-4 → 左右侧与底面不设防）；
---   大腿/小腿/前臂不写入。
+-- Armor layer layout
+--   organ[5] is the HALF SIZE; center = LocalToWorld(organ[3], organ[4]).
+--   Hits take the nearest ray intersection, so a plate box must extend beyond
+--   the organ to get hit first.
+--   head is split into top + back + ears + face (see below); neck/chest/flank/
+--   upper arms = all directions; pelvis = front + back
+--   plates only (the base Pelvis axes are X left-right / Y up-down / Z
+--   front-back, with --back at Z ~ -4, so the sides and bottom are unprotected).
+--   Thighs / calves / forearms get no entry.
 --=====================================================================
--- 每根骨骼可挂多块板；第 8 项 = 该板防弹指数，第 9 项 = 去重标签
+-- A bone can carry several plates; item 8 = plate rating, item 9 = dedup tag
 local ARMOR_LAYERS = {
-	-- 头部：整头一个盒子（13），不再分面部板
-	--   恢复完整尺寸：中心 (3,-1.5,0) + 半尺寸 (7,7,5)
-	--   → 前后 Y -8.5 ~ +5.5、左右 Z ±5、上下 X ±7，后脑勺/耳朵都包住
+	-- Head: distributed defense like the base SWAT helmet (ent_new_armor_helmet5):
+	--   separate top / back / ear plates (rating 10.4), plus a face plate.
+	--   Head bone local axes: X = up/down, Y = front(-)/back(+), Z = left/right.
 	["ValveBiped.Bip01_Head1"] = {
-		{ "mtfe11_helmet", 1, Vector(3, -1.5, 0), Angle(0, 0, 0), Vector(7, 7, 5), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_head" },
+		-- Top (crown + upper forehead): X 6.3~9.1, Y -6.4~3.2, Z +/-3.5
+		{ "mtfe11_helmet", 1, Vector(7.7, -1.6, 0), Angle(0, 0, 0), Vector(1.4, 4.8, 3.5), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_head_top" },
+		-- Back of the head (occiput + nape): Y 1.9~4.3
+		{ "mtfe11_helmet", 1, Vector(4.3, 3.1, 0), Angle(0, 0, 0), Vector(4.0, 1.2, 3.5), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_head_back" },
+		-- Ears / sides (left and right): Z +/- (2.6~4.6)
+		{ "mtfe11_helmet", 1, Vector(4.5, 0.4, 3.6),  Angle(0, 0, 0), Vector(2.8, 2.6, 1.0), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_ear_l" },
+		{ "mtfe11_helmet", 1, Vector(4.5, 0.4, -3.6), Angle(0, 0, 0), Vector(2.8, 2.6, 1.0), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_ear_r" },
+		-- Face (front, eyes/nose/mouth/jaw): rating 4.4 = blocks up to .40 S&W.
+		--   .50 AE JHP (5.4) penetrates; X -1.0~6.2, Y -7.0~-3.8, Z +/-3.2
+		{ "mtfe11_helmet", 1, Vector(2.6, -5.4, 0), Angle(0, 0, 0), Vector(3.6, 1.6, 3.2), Color(250, 255, 0), true, FACE_RATING, "mtfe11_face" },
 	},
 	["ValveBiped.Bip01_Neck1"] = {
 		{ "mtfe11_helmet", 1, Vector(0, 0, 0), Angle(0, 0, 0), Vector(4, 4, 4), Color(250, 255, 0), true, ARMOR_RATING, "mtfe11_neck" },
 	},
-	-- 躯干 / 侧腹：全向 13（侧腹保护由 Spine 这一块提供）
+	-- Torso / flank: all directions 13 (flank protection comes from the Spine plate)
 	["ValveBiped.Bip01_Spine2"] = {
 		{ "mtfe11_armor", 1, Vector(3, 2, 0), Angle(0, 0, 90), Vector(11, 7, 6), Color(255, 242, 0), true, ARMOR_RATING, "mtfe11_chest" },
 	},
@@ -83,12 +115,12 @@ local ARMOR_LAYERS = {
 	["ValveBiped.Bip01_Spine"] = {
 		{ "mtfe11_armor", 1, Vector(3, 2, 0), Angle(0, 0, 0), Vector(7, 7, 8), Color(255, 242, 0), true, ARMOR_RATING, "mtfe11_flank" },
 	},
-	-- 骨盆：只有前板 + 后板（侧面、底面不设防），防护 13
+	-- Pelvis: front + back plates only (sides and bottom unprotected), rating 13
 	["ValveBiped.Bip01_Pelvis"] = {
 		{ "mtfe11_armor", 1, Vector(0, 2, 4),    Angle(0, 0, 0), Vector(5.5, 4, 1), Color(255, 242, 0), true, ARMOR_RATING, "mtfe11_pelvis_front" },
 		{ "mtfe11_armor", 1, Vector(0, 2, -5.5), Angle(0, 0, 0), Vector(5.5, 4, 1), Color(255, 242, 0), true, ARMOR_RATING, "mtfe11_pelvis_back" },
 	},
-	-- 左右大胳膊（上臂）：全向 13（与躯干统一）
+	-- Left/right upper arms: all directions 13 (same as the torso)
 	["ValveBiped.Bip01_L_UpperArm"] = {
 		{ "mtfe11_armor", 1, Vector(3, -1, 0), Angle(0, 0, 90), Vector(5, 4, 4), Color(255, 242, 0), true, ARMOR_RATING, "mtfe11_larm" },
 	},
@@ -97,12 +129,15 @@ local ARMOR_LAYERS = {
 	},
 }
 
--- 主文件据此做“命中点是否落在甲板内”判定；主文件先加载，运行时再读这张表
+-- The main file uses this table for its "is the hit point inside a plate" test;
+-- the main file loads first and reads it at runtime.
 E11NTF.ARMOR_LAYERS = ARMOR_LAYERS
 
--- 共享器官模板（male / female 两张全局表）只插一次板：
---   以前每次 Player Spawn 都会把 9 块板在整张表里重扫一遍，没必要。
---   ★ 键用弱引用表，模板被重建时会自然失效（热重载时本文件重新 include，标志也重置）
+-- Shared organ templates (the two global male / female tables) only need the
+-- plates inserted once. Previously every Player Spawn re-scanned the whole
+-- table for the whole plate list, which was pointless.
+--   NOTE: weak keys so the flag dies with a rebuilt template (on hot reload this
+--   file is re-included and the flag resets anyway).
 local layersInserted = setmetatable({}, { __mode = "k" })
 
 local function InsertArmorLayers(organsTbl)
@@ -110,18 +145,20 @@ local function InsertArmorLayers(organsTbl)
 	for bone, layers in pairs(ARMOR_LAYERS) do
 		local t = organsTbl[bone]
 		if t then
-			-- 清掉旧版残留：
-			--   1) 未带标签的老层（骨盆全向大盒会让"侧面不设防"失效）
-			--   2) 已删除的 mtfe11_face 面部板（带标签，热重载时不会被新表覆盖，必须主动清）
+			-- Remove leftovers from older versions: every plate we own (tagged
+			-- mtfe11_* or untagged) is dropped and re-inserted from ARMOR_LAYERS.
+			--   The whole-head single box (mtfe11_head) / old pelvis all-direction
+			--   box / any stale plate from a previous layout must not survive a
+			--   hot reload, and the new layout is inserted right below.
 			for i = #t, 1, -1 do
 				local o = t[i]
 				if (o[1] == "mtfe11_armor" or o[1] == "mtfe11_helmet")
-					and (o[9] == nil or o[9] == "mtfe11_face") then
+					and (o[9] == nil or string.sub(o[9], 1, 7) == "mtfe11_") then
 					table.remove(t, i)
 				end
 			end
 
-			-- 同一骨骼可插入多块板，按第 9 项唯一标签幂等去重
+			-- A bone can carry several plates; dedupe by the unique tag in item 9
 			for _, layer in ipairs(layers) do
 				local exists = false
 				for _, o in ipairs(t) do
@@ -136,7 +173,8 @@ local function InsertArmorLayers(organsTbl)
 	layersInserted[organsTbl] = true
 end
 
--- 用真实玩家实体取得器官模板（GetHitBoxOrgans 需要 ent 才能判性别，nil 会报错）
+-- Get the organ template from a real player entity (GetHitBoxOrgans needs an
+-- ent to decide gender; nil would error).
 local function EnsureArmorLayers(ent)
 	if not IsValid(ent) then return end
 	if not hg.organism or not hg.organism.GetHitBoxOrgans then return end
@@ -144,100 +182,138 @@ local function EnsureArmorLayers(ent)
 	if ok and tbl then
 		InsertArmorLayers(tbl)
 	elseif not ok then
-		ErrorNoHalt("[E11NTF] GetHitBoxOrgans 失败: " .. tostring(tbl) .. "\n")
+		ErrorNoHalt("[E11NTF] GetHitBoxOrgans failed: " .. tostring(tbl) .. "\n")
 	end
 end
 
 --=====================================================================
--- 3) 自定义 protec（服务端）：参考本体的 protec 公式实现
+-- 3) Custom protec (server): mirrors the base protec formula
 --=====================================================================
 if SERVER then
-	-- ★ 性能优化：弹药 → 真实穿透值是静态数据，按 ammoID 记忆化。
-	--   原来【每次子弹命中护甲】都要 game.GetAmmoName + 多层表查找；
-	--   现在同一弹种只查一次。缓存的只是查表结果，判定公式与数值完全不变。
+	-- NOTE: performance - ammo -> real penetration is static data, memoized by
+	-- ammoID. Previously every bullet that hit armor did game.GetAmmoName + a
+	-- multi-layer table lookup; now each ammo type is looked up once. Only the
+	-- lookup result is cached; formula and values are unchanged.
 	local penCache = {}
 
-	-- 逐发记账：这一发被护甲挡住（弱键，dmgInfo 回收后自动清）
+	-- Per-shot bookkeeping: this shot was blocked by armor (weak keys; entries
+	-- vanish once dmgInfo is collected)
 	local blockedHits = setmetatable({}, { __mode = "k" })
 
-	-- ★ 突甲性能：冲锋枪连射时每发子弹都会走 MTFE11Protect。这里把两处最贵的
-	--   纯表现操作压掉（护甲判定本身一发都不少）：
-	--   1) 命中特效/撞击声按玩家节流（0.06 秒最多一次）；
-	--   2) 复用同一个 EffectData，避免每发新建 userdata（GMod 的 EffectData 是分配出来的）。
+	-- Per-shot bookkeeping: this bullet hit one of our plates (blocked or
+	-- penetrated); weak keys, cleared in HomigradDamage. Used to apply the
+	-- x0.72 impact force and x0.72 health-damage absorption exactly once per
+	-- shot even when the bullet passes through several plates.
+	local armorHit = setmetatable({}, { __mode = "k" })
+
+	-- NOTE: burst-fire performance - every bullet of an SMG burst runs
+	-- MTFE11Protect. The two most expensive cosmetic operations are throttled
+	-- (armor judgement itself runs for every bullet):
+	--   1) hit effects / impact sound throttled per player (max once per 0.06s)
+	--   2) one shared EffectData reused instead of allocating one per bullet
+	--      (GMod EffectData is an allocated userdata).
 	local impactFx = EffectData()
 	local FX_INTERVAL = 0.06
 	local curTime = CurTime
 
-	-- 碎裂惩罚：返回要从有效防护里减掉的量（rating = 命中那块板自己的防弹指数）
+	-- Shatter penalty: how much to subtract from effective protection
+	-- (rating = the rating of the plate that was hit)
 	local function ShatterPenalty(frac, rating)
-		if frac <= 0 then return rating end        -- 归零：有效防护 = 0
+		if frac <= 0 then return rating end        -- zeroed: effective protection = 0
 		if frac < 0.3 then return 0.6 end         -- <30%  : -0.6
 		if frac <= 0.7 then return 0.3 end        -- 30~70%: -0.3
-		return 0                                   -- >70%  : 正常
+		return 0                                   -- >70%  : normal
+	end
+
+	-- Bullet penetration lookup (same fallback chain as the base; memoized by
+	-- ammo type). Used to compute prot = plate rating - penetration.
+	local function BulletPen(dmgInfo)
+		local inf = dmgInfo:GetInflictor()
+		if IsValid(inf) and inf.bullet and inf.bullet.Penetration then
+			return inf.bullet.Penetration
+		end
+		if IsValid(inf) and inf.Penetration then
+			return inf.Penetration
+		end
+		-- On explosions GetActiveWeapon returns NULL (truthy in Lua), so the
+		-- weapon must be validated with IsValid.
+		local wep = IsValid(inf) and inf:IsPlayer() and inf:GetActiveWeapon()
+		local ammoID = (IsValid(wep) and wep.GetPrimaryAmmoType and wep:GetPrimaryAmmoType())
+			or dmgInfo:GetAmmoType()
+		if ammoID then
+			local cached = penCache[ammoID]
+			if cached ~= nil then return cached end
+			local an = game.GetAmmoName(ammoID)
+			local t = an and hg.ammotypeshuy and hg.ammotypeshuy[an]
+			local pen = (t and t.BulletSettings and t.BulletSettings.Penetration) or 1
+			penCache[ammoID] = pen
+			return pen
+		end
+		return 1
 	end
 
 	local function MTFE11Protect(org, bone, dmg, dmgInfo, placement, armorID, boneindex, dir, hit, ricochet, organ)
 		local owner = org.owner
 		if not IsValid(owner) then return 0 end
-		-- 外观不是九尾狐模型 → 护甲不参与判定（子弹直接穿过去，不减伤不停弹）
+		-- Not the E11 model -> armor takes no part (bullets pass through, no
+		-- damage reduction and no bullet stopping)
 		if E11NTF.ModelOK and not E11NTF.ModelOK(owner) then return 0 end
 
-		-- ★ 分层防弹指数：命中哪块板就用哪块板的 rating（organ[8]）。
-		--   本体 sv_input.lua:33 / :51 的 Trace_Bullet / Trace_Blast 都把命中的
-		--   organ 作为第 9 个参数传进回调 → 头部 10.4 / 颈·躯干·左右上臂 13 各自判定；
-		--   拿不到（旧版层 / 其它路径）时回退到主值 13。
+		-- NOTE: per-layer rating - use the rating of the plate that was hit
+		-- (organ[8]). The base Trace_Bullet / Trace_Blast (sv_input.lua:33 / :51)
+		-- pass the hit organ as the 9th callback argument, so head top/back/ears
+		-- 10.4, face 4.4 and neck/torso/upper arms 13 are judged independently.
+		-- If it is missing (older layers / other paths) fall back to the main
+		-- value 13.
 		local rating = (organ and tonumber(organ[8])) or ARMOR_RATING
 
-		-- ★ 参考本体【联合军】护甲的 force 机制（sv_equipment.lua:224-227 的 protec 首行
-		--   槽位检查，联合军各 cmb_* 回调前 force=true 跳过，见 :401-508）：
-		--   本体 protec 首行是
+		-- NOTE: this mirrors the base Combine armor "force" mechanism
+		-- (sv_equipment.lua:224-227: protec's first line checks the slot; every
+		-- Combine cmb_* callback sets force = true to skip it, see :401-508):
+		--   base protec starts with
 		--     if not force and org.owner.armors[placement] ~= armor then return 0 end
-		--   Combine 的每个 input_list.cmb_* 调用前都设 force=true 跳过这次槽位检查，
-		--   所以死亡后 armors 被清空或转移给尸体时，护甲照样挡弹。
-		-- 不在这里二次检查 armors[placement]：OBB 生成条件已筛过"是否穿着"，
-		--   否则尸体 armors 为空时会直接 return 0（尸体不防弹）。
-		-- 穿透值：物理子弹拿不到 .bullet.Penetration（inflictor 是开枪玩家），
-		--   缺失时从攻击者当前弹药反查 hg.ammotypeshuy[弹药].BulletSettings.Penetration。
-		local inf = dmgInfo:GetInflictor()
-		local pen = 1
-		if IsValid(inf) and inf.bullet and inf.bullet.Penetration then
-			pen = inf.bullet.Penetration
-		elseif IsValid(inf) and inf.Penetration then
-			pen = inf.Penetration
-		else
-			-- 爆炸时 GetActiveWeapon 返回 NULL（Lua 里 truthy），必须 IsValid 判武器
-			local wep = IsValid(inf) and inf:IsPlayer() and inf:GetActiveWeapon()
-			local ammoID = (IsValid(wep) and wep.GetPrimaryAmmoType and wep:GetPrimaryAmmoType())
-				or dmgInfo:GetAmmoType()
-			if ammoID then
-				local cached = penCache[ammoID]
-				if cached ~= nil then
-					pen = cached
-				else
-					local an = game.GetAmmoName(ammoID)
-					local t = an and hg.ammotypeshuy and hg.ammotypeshuy[an]
-					pen = (t and t.BulletSettings and t.BulletSettings.Penetration) or 1
-					penCache[ammoID] = pen
-				end
-			end
+		--   so armor still blocks bullets after death when armors was cleared or
+		--   moved to the corpse.
+		-- We do NOT re-check armors[placement] here: OBB generation already
+		-- filtered on "is it worn", otherwise a corpse with empty armors would
+		-- return 0 (corpse armor would not block anything).
+		-- Penetration: physical bullets do not expose .bullet.Penetration (the
+		-- inflictor is the shooting player); when missing, look it up from the
+		-- attacker's current ammo (memoized in BulletPen above).
+		local pen = BulletPen(dmgInfo)
+
+		-- Armor absorption: impact force x0.72 on EVERY bullet hit on a plate
+		--   (blocked or penetrated, once per shot). The damage scale x0.72 is
+		--   applied at HomigradDamage only if the bullet was blocked
+		--   (blockedHits), so only the final health damage is cut and bleeding /
+		--   pain / shock / organ / headshot / wound stay full; a penetrated
+		--   bullet is not damage-reduced at all.
+		local isBullet = dmgInfo:IsDamageType(DMG_BULLET + DMG_BUCKSHOT)
+		if isBullet and not armorHit[dmgInfo] then
+			armorHit[dmgInfo] = true
+			dmgInfo:SetDamageForce(dmgInfo:GetDamageForce() * (CFG.ARMOR_BLUNT_KEEP or 0.72))
 		end
 
 		owner.armors_health = owner.armors_health or {}
 		local frac = owner.armors_health[armorID] or 1
 
-		-- 有效防护 = 该板 rating - 碎裂惩罚（耐久无限 → 恒为该板 rating）
+		-- Effective protection = plate rating - shatter penalty
+		-- (infinite durability -> always the plate rating)
 		local effRating = math.max(rating - ShatterPenalty(frac, rating), 0)
 		local prot = effRating - pen
 
-		-- 命中特效（火花 / 弹孔 / 撞击声）：纯表现，节流不影响护甲判定
+		-- Hit effects (sparks / bullet hole / impact sound): cosmetic only; the
+		-- throttle never affects armor judgement.
 		local now = curTime()
 		if (owner.mtfe11_armorFxAt or 0) + FX_INTERVAL <= now then
 			owner.mtfe11_armorFxAt = now
 
-			-- 本体 ArmorEffect：击穿用 "Impact"，未击穿用护甲数据里的 effect="MetalSpark"
+			-- Base ArmorEffect: "Impact" when penetrated, the armor's
+			-- effect="MetalSpark" when not penetrated
 			if hg.ArmorEffect then hg.ArmorEffect(placement, armorID, dmgInfo, org, hit, prot) end
 
-			-- 未击穿再补一次 "Impact" 弹孔（本体只在击穿时用 Impact），复用同一个 EffectData
+			-- Add one "Impact" bullet hole when not penetrated (the base only uses
+			-- Impact on penetration), reusing the shared EffectData
 			if prot >= 0 and dmgInfo:IsDamageType(DMG_BULLET + DMG_BUCKSHOT) then
 				local pos = (hit and isvector(hit) and hit) or dmgInfo:GetDamagePosition()
 				local n = -dmgInfo:GetDamageForce()
@@ -253,25 +329,29 @@ if SERVER then
 		end
 
 		if prot < 0 then
-			-- 击穿：伤害削减已由 PreHomigradDamage 结算，这里只放行子弹
+			-- Penetrated: the bullet keeps going; only the x0.72 impact force
+			-- applies, damage is not reduced.
 			blockedHits[dmgInfo] = nil
 			return 0
 		end
 
-		-- 未击穿：转钝伤并把子弹停在这一层（不要再 ScaleDamage，会二次扣减）
-		-- 冲击力按 CFG.ARMOR_BLUNT_KEEP 削减（与钝伤吸收同值，旧 IMPACT_KEEP 已并入）
+		-- Not penetrated: convert to blunt damage and stop the bullet at this
+		-- layer. Bullets already scaled their force above; other damage types
+		-- keep the old "blocked only" force reduction.
 		blockedHits[dmgInfo] = true
-		local impactMul = CFG.ARMOR_BLUNT_KEEP or 0.4 -- 与钝伤同值（旧 IMPACT_KEEP 已并入）
 		dmgInfo:SetDamageType(DMG_CLUB)
-		dmgInfo:SetDamageForce(dmgInfo:GetDamageForce() * impactMul)
+		if not isBullet then
+			dmgInfo:SetDamageForce(dmgInfo:GetDamageForce() * (CFG.ARMOR_BLUNT_KEEP or 0.4))
+		end
 
-		return 0.9 -- 子弹停在这层
+		return 0.9 -- bullet stops at this layer
 	end
 
 	hg.organism = hg.organism or {}
 	hg.organism.input_list = hg.organism.input_list or {}
 
-	-- ★ 第 9 个参数 organ 必须透传：每块护甲板自己的防弹指数存在 organ[8]
+	-- NOTE: the 9th argument (organ) must be passed through: each plate stores
+	-- its own rating in organ[8]
 	hg.organism.input_list["mtfe11_armor"] = function(org, bone, dmg, dmgInfo, boneindex, dir, hit, ricochet, organ)
 		return MTFE11Protect(org, bone, dmg, dmgInfo, "torso", "mtfe11_armor", boneindex, dir, hit, ricochet, organ)
 	end
@@ -280,38 +360,53 @@ if SERVER then
 		return MTFE11Protect(org, bone, dmg, dmgInfo, "head", "mtfe11_helmet", boneindex, dir, hit, ricochet, organ)
 	end
 
-	-- 未击穿不留伤口 / 不流血：本体 sv_input.lua:882 调本钩子，:884 只要
-	-- hook_info.restricted 为真就跳过 AddWound。活人和尸体共用 dmgInfo 记账，
-	-- 所以尸体被未击穿的子弹打中也同样不留枪伤。
+	-- No wound / no bleeding when not penetrated: the base calls this hook at
+	-- sv_input.lua:882 and skips AddWound at :884 when hook_info.restricted is
+	-- true. Living players and corpses share the dmgInfo bookkeeping, so a
+	-- corpse hit by a non-penetrating bullet also gets no bullet wound.
 	hook.Add("PreHomigradDamageBulletBleedAdd", "MTFE11_NoWoundWhenBlocked", function(ent, org, dmgInfo, hitgroup, harm, hitBoxs, inputHole, hook_info)
 		if not hook_info or not blockedHits[dmgInfo] then return end
 		hook_info.restricted = true
 		hook_info.bleed = 0
 	end)
 
-	-- 清理逐发标记：HomigradDamage 排在 wound 结算之后，必定跑到
+	-- Per-shot finish (HomigradDamage runs after wound settlement - guaranteed):
+	--   1) blocked bullets only: apply the x0.72 health-damage absorption once,
+	--      AFTER dmg_before / affliction / wound, so only the final health damage
+	--      is reduced; penetrated bullets get no damage scale (only impact force);
+	--   2) clear the per-shot bookkeeping.
 	hook.Add("HomigradDamage", "MTFE11_BlockedCleanup", function(ply, dmgInfo)
-		if dmgInfo then blockedHits[dmgInfo] = nil end
+		if not dmgInfo then return end
+		if blockedHits[dmgInfo] then
+			dmgInfo:ScaleDamage(CFG.ARMOR_BLUNT_KEEP or 0.72)
+		end
+		blockedHits[dmgInfo] = nil
+		armorHit[dmgInfo] = nil
 	end)
 
-	-- 插入器官层：male / female 模板全局共享，任何一名玩家出生时确保一次即可
+	-- Insert the organ layers: the male / female templates are shared globally,
+	-- so inserting once per spawn for any player is enough
 	hook.Add("Player Spawn", "MTFE11_ArmorLayerInit", EnsureArmorLayers)
-	timer.Simple(1, function() -- 补一次：热加载时已经在场上的玩家
+	timer.Simple(1, function() -- one extra pass for players already on the server during a hot load
 		for _, p in ipairs(player.GetAll()) do EnsureArmorLayers(p) end
 	end)
 
-	-- 重生补穿护甲不在这里做：主文件 MTFE11_Rebuff（同一个 Player Spawn 事件、
-	--   注册更早）已经调用 ApplyArmor，重复注册只会让同一件事跑两遍。
+	-- Re-equipping armor on respawn is not done here: MTFE11_Rebuff in the main
+	-- file (same Player Spawn event, registered earlier) already calls
+	-- ApplyArmor; registering it again would just run the same thing twice.
 
-	-- ★ 尸体防弹保留机制（联合军 force 护甲 + 本体尸体数据转移的双保险）
-	--   本体 PostPlayerDeath → hg.TransferItems(sv_inventory.lua:263-283) 会
-	--   ragdoll:SetNetVar("Armor", ply.armors) 并清空玩家 armors；但它依赖
-	--   RagdollDeath 实体有效且 hook 时序靠后，一旦失效或顺序颠倒，
-	--   ragdoll.armors 为空 → sh_hitboxorgans.lua:60 的
-	--   table.HasValue(ent.armors, organ[1]) 不成立 → 护甲 OBB 根本不生成。
-	--   RagdollDeath 由 sv_tier_0.lua:40 在尸体 organism 建立时触发；这里主动
-	--   给九尾狐的尸体补写护甲表 + 同步 NetVar + 再插一次共享器官模板，
-	--   保证尸体从生成起就带护甲层，直到尸体被删（CallOnRemove 清理）。
+	-- NOTE: corpse armor retention (Combine "force" armor + base corpse item
+	-- transfer, belt and braces). The base PostPlayerDeath ->
+	-- hg.TransferItems(sv_inventory.lua:263-283) sets
+	-- ragdoll:SetNetVar("Armor", ply.armors) and clears the player armors, but it
+	-- depends on a valid RagdollDeath entity and on hook order. If that fails or
+	-- is reordered, ragdoll.armors stays empty ->
+	-- table.HasValue(ent.armors, organ[1]) at sh_hitboxorgans.lua:60 is false ->
+	-- no armor OBB is generated at all. RagdollDeath is fired by
+	-- sv_tier_0.lua:40 when the corpse organism is built; here we actively
+	-- write the armor table onto the E11 corpse, sync the NetVar and insert the
+	-- shared organ template again, so the corpse carries armor from the moment
+	-- it is created until it is removed (CallOnRemove cleans up).
 	local function ApplyCorpseArmor(ragdoll)
 		if not IsValid(ragdoll) then return end
 		ragdoll.armors = ragdoll.armors or {}
@@ -322,30 +417,34 @@ if SERVER then
 		ragdoll.armors_health["mtfe11_helmet"] = 1
 		ragdoll:SetNetVar("Armor", ragdoll.armors)
 
-		-- 尸体的 org.owner = ragdoll（sv_tier_0.lua:45）；护甲层是全局共享模板，
-		-- 再插一次可覆盖尸体被 ThatPlyIsFemale 判为 female 而拿到另一张模板的情况
+		-- A corpse's org.owner = ragdoll (sv_tier_0.lua:45); armor layers live in
+		-- the shared template, so inserting again covers the case where
+		-- ThatPlyIsFemale put the corpse on the other (female) template.
 		EnsureArmorLayers(ragdoll)
 	end
 
 	hook.Add("RagdollDeath", "MTFE11_CorpseArmor", function(ply, ragdoll)
 		if not IsValid(ply) or not IsValid(ragdoll) then return end
 
-		-- 三选一即可认定为九尾狐（类名 helper 由主文件提供，避免重复实现）
+		-- Any one of the three checks is enough to identify E11 (the class-name
+		-- helper comes from the main file, avoiding a duplicate implementation)
 		local isMTF = (E11NTF.IsMTF and E11NTF.IsMTF(ply))
 			or (ply.armors and (ply.armors["torso"] == "mtfe11_armor" or ply.armors["head"] == "mtfe11_helmet"))
 		if not isMTF then return end
 
 		ApplyCorpseArmor(ragdoll)
-		-- 本体的 hg.TransferItems 可能在本次 hook 之后才用 ply.armors 覆盖
-		-- ragdoll.armors；若那时玩家 armors 已清空会把护甲表冲掉 → 一帧后补写
+		-- The base hg.TransferItems may overwrite ragdoll.armors with ply.armors
+		-- after this hook; if the player armors are already empty by then they
+		-- would wipe the armor table -> write it again one frame later.
 		timer.Simple(0, function() ApplyCorpseArmor(ragdoll) end)
 	end)
 
-	print("[E11NTF] 护甲模块已加载：分层防弹 (头部 " .. HEAD_RATING .. " / 颈·躯干·左右上臂 " .. ARMOR_RATING .. ") 已注册")
+	print("[E11NTF] armor module loaded: layered plates (head top/back/ears " .. HEAD_RATING .. ", face " .. FACE_RATING .. " / neck, torso, upper arms " .. ARMOR_RATING .. ") registered")
 
-	-- 兼容层：本体 sv_input.lua:51 Trace_Blast 缺兜底 return，爆炸时
-	--   funcInput 返回 nil 会让 BlastTrace 拿 nil 做算术崩溃（本体固有 bug）。
-	--   这里包一层 or 0，不改本体文件、不改伤害数值。
+	-- Compatibility shim: the base sv_input.lua:51 Trace_Blast lacks a fallback
+	-- return, so when funcInput returns nil during an explosion BlastTrace does
+	-- arithmetic on nil and crashes (an upstream bug). Wrap it with "or 0" -
+	-- without touching base files and without changing any damage value.
 	if hg.organism and hg.organism.BlastTrace and not hg.organism.MTFE11_BlastPatched then
 		hg.organism.MTFE11_BlastPatched = true
 		local origBlastTrace = hg.organism.BlastTrace
