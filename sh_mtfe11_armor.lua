@@ -3,7 +3,7 @@
 
 	Structure mirrors the Combine armor: hg.armor[torso/head] registration +
 	organism.input_list callbacks + additional hitbox layers. Protection is
-	per-layer: head top/back/ears 10.4, face 4.4 (blocks up to .40 S&W),
+	per-layer: head top/back 10.4, ears + face 4.4 (blocks up to .40 S&W),
 	neck/torso/upper arms/pelvis front+back 13, stored as item 8 of each layer;
 	the callback judges each plate separately.
 	Head defense is DISTRIBUTED like the base SWAT helmet (top + back + ears),
@@ -36,15 +36,15 @@ E11NTF.armorLoaded = true
 
 local CFG           = (MTFE11 and MTFE11.CFG) or {}
 
--- Per-layer ballistic rating: head top/back/ears 10.4, face 4.4,
+-- Per-layer ballistic rating: head top/back 10.4, ears + face 4.4,
 -- neck/torso/upper arms/pelvis 13.
 --   NOTE: item 8 of each plate is that plate's own rating; MTFE11Protect reads
 --   organ[8] instead of a global constant, so every body part penetrates
 --   independently.
 --=====================================================================
 local ARMOR_RATING = 13   -- neck, torso, upper arms, pelvis main value
-local HEAD_RATING  = 10.4 -- head top / back / ears
-local FACE_RATING  = 4.4  -- face plate: blocks up to .40 S&W (4.3); .50 AE JHP (5.4) and stronger penetrate
+local HEAD_RATING  = 10.4 -- head top / back
+local FACE_RATING  = 4.4  -- face + ears: blocks up to .40 S&W (4.3); .50 AE JHP (5.4) and stronger penetrate
 
 --=====================================================================
 -- 1) Armor data (torso + head)
@@ -88,16 +88,18 @@ hg.armor.head["mtfe11_helmet"] = {
 -- A bone can carry several plates; item 8 = plate rating, item 9 = dedup tag
 local ARMOR_LAYERS = {
 	-- Head: distributed defense like the base SWAT helmet (ent_new_armor_helmet5):
-	--   separate top / back / ear plates (rating 10.4), plus a face plate.
+	--   separate top / back plates (rating 10.4), ear plates and a face plate
+	--   (both rating 4.4 - ears are synced with the face mask rating).
 	--   Head bone local axes: X = up/down, Y = front(-)/back(+), Z = left/right.
 	["ValveBiped.Bip01_Head1"] = {
 		-- Top (crown + upper forehead): X 6.3~9.1, Y -6.4~3.2, Z +/-3.5
 		{ "mtfe11_helmet", 1, Vector(7.7, -1.6, 0), Angle(0, 0, 0), Vector(1.4, 4.8, 3.5), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_head_top" },
 		-- Back of the head (occiput + nape): Y 1.9~4.3
 		{ "mtfe11_helmet", 1, Vector(4.3, 3.1, 0), Angle(0, 0, 0), Vector(4.0, 1.2, 3.5), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_head_back" },
-		-- Ears / sides (left and right): Z +/- (2.6~4.6)
-		{ "mtfe11_helmet", 1, Vector(4.5, 0.4, 3.6),  Angle(0, 0, 0), Vector(2.8, 2.6, 1.0), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_ear_l" },
-		{ "mtfe11_helmet", 1, Vector(4.5, 0.4, -3.6), Angle(0, 0, 0), Vector(2.8, 2.6, 1.0), Color(250, 255, 0), true, HEAD_RATING, "mtfe11_ear_r" },
+		-- Ears / sides (left and right): Z +/- (2.6~4.6); rating synced with the
+		-- face plate (4.4 = up to .40 S&W)
+		{ "mtfe11_helmet", 1, Vector(4.5, 0.4, 3.6),  Angle(0, 0, 0), Vector(2.8, 2.6, 1.0), Color(250, 255, 0), true, FACE_RATING, "mtfe11_ear_l" },
+		{ "mtfe11_helmet", 1, Vector(4.5, 0.4, -3.6), Angle(0, 0, 0), Vector(2.8, 2.6, 1.0), Color(250, 255, 0), true, FACE_RATING, "mtfe11_ear_r" },
 		-- Face (front, eyes/nose/mouth/jaw): rating 4.4 = blocks up to .40 S&W.
 		--   .50 AE JHP (5.4) penetrates; X -1.0~6.2, Y -7.0~-3.8, Z +/-3.2
 		{ "mtfe11_helmet", 1, Vector(2.6, -5.4, 0), Angle(0, 0, 0), Vector(3.6, 1.6, 3.2), Color(250, 255, 0), true, FACE_RATING, "mtfe11_face" },
@@ -261,8 +263,8 @@ if SERVER then
 
 		-- NOTE: per-layer rating - use the rating of the plate that was hit
 		-- (organ[8]). The base Trace_Bullet / Trace_Blast (sv_input.lua:33 / :51)
-		-- pass the hit organ as the 9th callback argument, so head top/back/ears
-		-- 10.4, face 4.4 and neck/torso/upper arms 13 are judged independently.
+		-- pass the hit organ as the 9th callback argument, so head top/back 10.4,
+		-- ears + face 4.4 and neck/torso/upper arms 13 are judged independently.
 		-- If it is missing (older layers / other paths) fall back to the main
 		-- value 13.
 		local rating = (organ and tonumber(organ[8])) or ARMOR_RATING
@@ -439,7 +441,7 @@ if SERVER then
 		timer.Simple(0, function() ApplyCorpseArmor(ragdoll) end)
 	end)
 
-	print("[E11NTF] armor module loaded: layered plates (head top/back/ears " .. HEAD_RATING .. ", face " .. FACE_RATING .. " / neck, torso, upper arms " .. ARMOR_RATING .. ") registered")
+	print("[E11NTF] armor module loaded: layered plates (head top/back " .. HEAD_RATING .. ", ears+face " .. FACE_RATING .. " / neck, torso, upper arms " .. ARMOR_RATING .. ") registered")
 
 	-- Compatibility shim: the base sv_input.lua:51 Trace_Blast lacks a fallback
 	-- return, so when funcInput returns nil during an explosion BlastTrace does
